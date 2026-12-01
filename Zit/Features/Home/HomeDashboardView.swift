@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HomeDashboardView: View {
     @Environment(SessionStore.self) private var sessionStore
@@ -8,58 +9,73 @@ struct HomeDashboardView: View {
     @State private var showNewIssueSheet = false
     @State private var showFavoritePicker = false
     @State private var showShortcutsSheet = false
+    @State private var showEditMyWorkSheet = false
     @State private var showAuthSheet = false
     @State private var showGlobalSearch = false
     @State private var liveRecentItems: [RecentActivityItem] = []
     @State private var isLoadingRecents = true
     @Namespace private var avatarZoomNamespace
 
-    private struct MyWorkItem: Identifiable {
-        var id: String { title }
-        let title: String
-        let octicon: String
+    fileprivate struct MyWorkItem: Identifiable {
+        let kind: MyWorkItemKind
+        var id: String { kind.rawValue }
+        var title: String { kind.title }
+        var octicon: String { kind.octicon }
         let color: Color
         let route: ZitRoute
     }
 
-    private var myWorkItems: [MyWorkItem] {
-        let login = sessionStore.activeLogin
-        return [
-            MyWorkItem(title: "Issues", octicon: "issue-opened", color: Color(red: 0.176, green: 0.643, blue: 0.306), route: .issues(login: login)),
-            MyWorkItem(title: "Pull Requests", octicon: "git-pull-request", color: Color(red: 0.184, green: 0.506, blue: 0.969), route: .pullRequests(login: login)),
-            MyWorkItem(title: "Discussions", octicon: "comment-discussion", color: Color(red: 0.537, green: 0.341, blue: 0.898), route: .discussions(login: login)),
-            MyWorkItem(title: "Projects", octicon: "table", color: Color(red: 0.431, green: 0.463, blue: 0.506), route: .repositories(login: login, title: "Projects & Repositories")),
-            MyWorkItem(title: "Top Repositories", octicon: "repo", color: Color(red: 0.216, green: 0.243, blue: 0.278), route: .repositories(login: login, title: "Top Repositories")),
-            MyWorkItem(title: "Organizations", octicon: "organization", color: Color(red: 0.859, green: 0.427, blue: 0.157), route: .organizations(login: login)),
-            MyWorkItem(title: "Starred", octicon: "star-fill", color: Color(red: 0.824, green: 0.600, blue: 0.133), route: .starred(login: login)),
-        ]
+    fileprivate static func badgeColor(for kind: MyWorkItemKind) -> Color {
+        switch kind {
+        case .issues: Color(red: 0.176, green: 0.643, blue: 0.306)
+        case .pullRequests: Color(red: 0.184, green: 0.506, blue: 0.969)
+        case .discussions: Color(red: 0.537, green: 0.341, blue: 0.898)
+        case .projects: Color(red: 0.431, green: 0.463, blue: 0.506)
+        case .topRepositories: Color(red: 0.216, green: 0.243, blue: 0.278)
+        case .organizations: Color(red: 0.859, green: 0.427, blue: 0.157)
+        case .starred: Color(red: 0.824, green: 0.600, blue: 0.133)
+        }
     }
 
-    /// Merges locally visited items in `SessionStore` with live GitHub recent interactions (`involves:<login>`),
-    /// preferring non-empty `subtitle` (`"You created"` / `"You commented"`) when deduplicating!
-    private var combinedRecentItems: [RecentActivityItem] {
-        var byID: [String: RecentActivityItem] = [:]
-        for item in liveRecentItems {
-            byID[item.id] = item
+    private func route(for kind: MyWorkItemKind, login: String) -> ZitRoute {
+        switch kind {
+        case .issues: .issues(login: login)
+        case .pullRequests: .pullRequests(login: login)
+        case .discussions: .discussions(login: login)
+        case .projects: .repositories(login: login, title: "Projects & Repositories")
+        case .topRepositories: .repositories(login: login, title: "Top Repositories")
+        case .organizations: .organizations(login: login)
+        case .starred: .starred(login: login)
         }
-        for local in sessionStore.recentActivityItems {
-            if let existing = byID[local.id] {
-                byID[local.id] = RecentActivityItem(
-                    id: local.id,
-                    kind: local.kind,
-                    owner: local.owner,
-                    repo: local.repo,
-                    number: local.number,
-                    title: local.title,
-                    subtitle: local.subtitle ?? existing.subtitle,
-                    commentCount: max(local.commentCount, existing.commentCount),
-                    updatedAt: max(local.updatedAt, existing.updatedAt)
-                )
-            } else {
+    }
+
+    private var myWorkItems: [MyWorkItem] {
+        let login = sessionStore.activeLogin
+        let enabledPrefs = sessionStore.myWorkPreferences.filter(\.isEnabled)
+        let activePrefs = enabledPrefs.isEmpty ? MyWorkPreference.defaultPreferences : enabledPrefs
+        return activePrefs.map { pref in
+            MyWorkItem(
+                kind: pref.kind,
+                color: Self.badgeColor(for: pref.kind),
+                route: route(for: pref.kind, login: login)
+            )
+        }
+    }
+
+    /// Merges live GitHub recent interactions (`Ảnh 6`) with locally visited fallback items,
+    /// NEVER allowing local visit timestamps to clobber real API interaction timestamps or reasons (`"You received a review"`).
+    private var combinedRecentItems: [RecentActivityItem] {
+        if !liveRecentItems.isEmpty {
+            var byID: [String: RecentActivityItem] = [:]
+            for item in liveRecentItems {
+                byID[item.id] = item
+            }
+            for local in sessionStore.recentActivityItems where byID[local.id] == nil {
                 byID[local.id] = local
             }
+            return byID.values.sorted { $0.updatedAt > $1.updatedAt }
         }
-        return byID.values.sorted { $0.updatedAt > $1.updatedAt }
+        return sessionStore.recentActivityItems.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private var candidateScopeRepos: [String] {
@@ -80,26 +96,36 @@ struct HomeDashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                topHeaderBar
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    topHeaderBar
 
-                Text("Home")
-                    .font(ZitTypography.display(34))
-                    .foregroundStyle(PrimerPalette.fgDefault)
-                    .padding(.top, -6)
+                    Text("Home")
+                        .font(ZitTypography.display(34))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .padding(.top, -6)
 
-                myWorkSection
+                    myWorkSection
 
-                favoritesSection
+                    favoritesSection
 
-                shortcutsSection
+                    shortcutsSection
 
-                recentSection
+                    recentSection
+                        .id("recent")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 100)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 100)
+            .onReceive(NotificationCenter.default.publisher(for: .zitDeepLinkScrollAnchor)) { note in
+                if let anchor = note.object as? String, anchor == "recent" {
+                    withAnimation(FluidMotion.snappy) {
+                        scrollProxy.scrollTo("recent", anchor: .top)
+                    }
+                }
+            }
         }
         .background(PrimerPalette.canvasPrimary)
         .toolbar(.hidden, for: .navigationBar)
@@ -130,6 +156,9 @@ struct HomeDashboardView: View {
         }
         .sheet(isPresented: $showShortcutsSheet) {
             HomeShortcutsPickerSheet(recentRepos: candidateScopeRepos)
+        }
+        .sheet(isPresented: $showEditMyWorkSheet) {
+            EditMyWorkSheet()
         }
         .sheet(isPresented: $showAuthSheet) {
             AuthenticationSheetView()
@@ -227,14 +256,17 @@ struct HomeDashboardView: View {
                     .foregroundStyle(PrimerPalette.fgDefault)
                 Spacer()
                 Button {
-                    showAuthSheet = true
+                    HapticFeedback.tap()
+                    showEditMyWorkSheet = true
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgMuted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 32, height: 32)
+                        .contentShape(.rect)
                 }
-                .accessibilityLabel("Account Options")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit My Work")
             }
 
             VStack(spacing: 0) {
@@ -1608,5 +1640,202 @@ struct FavoriteRepositoriesPickerSheet: View {
                 ? AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 : AnyShape(Circle())
         )
+    }
+}
+
+// MARK: - 100% IPA `Edit My Work` Sheet (`Ảnh 2` & `Ảnh 3` — `EditMyWorkViewController` parity)
+
+struct EditMyWorkSheet: View {
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draftPreferences: [MyWorkPreference] = []
+    @State private var draggingItem: MyWorkPreference?
+    @State private var didSeed = false
+
+    private var enabledCount: Int {
+        draftPreferences.filter(\.isEnabled).count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(draftPreferences.enumerated()), id: \.element.id) { idx, pref in
+                        let isLastEnabled = pref.isEnabled && enabledCount <= 1
+
+                        HStack(spacing: 14) {
+                            Button {
+                                guard !isLastEnabled else {
+                                    HapticFeedback.error()
+                                    return
+                                }
+                                HapticFeedback.selection()
+                                withAnimation(FluidMotion.snappy) {
+                                    draftPreferences[idx].isEnabled.toggle()
+                                }
+                            } label: {
+                                ZStack {
+                                    if pref.isEnabled {
+                                        Circle()
+                                            .fill(Color(red: 0.145, green: 0.545, blue: 0.996))
+                                            .frame(width: 23, height: 23)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    } else {
+                                        Circle()
+                                            .strokeBorder(PrimerPalette.fgSubtle, lineWidth: 1.7)
+                                            .frame(width: 23, height: 23)
+                                    }
+                                }
+                                .frame(width: 28, height: 28)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(pref.kind.title)
+                            .accessibilityValue(pref.isEnabled ? "Selected" : "Unselected")
+
+                            MyWorkIconBadge(
+                                octicon: pref.kind.octicon,
+                                background: HomeDashboardView.badgeColor(for: pref.kind),
+                                size: 34
+                            )
+
+                            Button {
+                                guard !isLastEnabled else {
+                                    HapticFeedback.error()
+                                    return
+                                }
+                                HapticFeedback.selection()
+                                withAnimation(FluidMotion.snappy) {
+                                    draftPreferences[idx].isEnabled.toggle()
+                                }
+                            } label: {
+                                Text(pref.kind.title)
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+
+                            Menu {
+                                if idx > 0 {
+                                    Button {
+                                        HapticFeedback.selection()
+                                        withAnimation(FluidMotion.snappy) {
+                                            draftPreferences.swapAt(idx, idx - 1)
+                                        }
+                                    } label: {
+                                        Label("Move Up", systemImage: "arrow.up")
+                                    }
+                                }
+                                if idx + 1 < draftPreferences.count {
+                                    Button {
+                                        HapticFeedback.selection()
+                                        withAnimation(FluidMotion.snappy) {
+                                            draftPreferences.swapAt(idx, idx + 1)
+                                        }
+                                    } label: {
+                                        Label("Move Down", systemImage: "arrow.down")
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(.rect)
+                            }
+                            .accessibilityLabel("Reorder \(pref.kind.title)")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .background(PrimerPalette.canvasElevated)
+                        .onDrag {
+                            draggingItem = pref
+                            return NSItemProvider(object: pref.id as NSString)
+                        }
+                        .onDrop(
+                            of: [UTType.text],
+                            delegate: EditMyWorkReorderDropDelegate(
+                                target: pref,
+                                items: $draftPreferences,
+                                draggingItem: $draggingItem
+                            )
+                        )
+
+                        if idx + 1 < draftPreferences.count {
+                            Divider()
+                                .background(PrimerPalette.hairline)
+                                .padding(.leading, 106)
+                        }
+                    }
+                }
+                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 20)
+                .padding(.bottom, 40)
+            }
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("Edit My Work")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        commitChanges()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15.5, weight: .bold))
+                    }
+                    .accessibilityLabel("Done")
+                }
+            }
+            .onAppear {
+                guard !didSeed else { return }
+                didSeed = true
+                draftPreferences = sessionStore.myWorkPreferences
+            }
+            .onDisappear {
+                // `EditMyWorkViewController.presentationControllerWillDismiss:` saves on swipe-down too!
+                if !draftPreferences.isEmpty {
+                    sessionStore.myWorkPreferences = draftPreferences
+                }
+            }
+        }
+    }
+
+    private func commitChanges() {
+        HapticFeedback.commit()
+        sessionStore.myWorkPreferences = draftPreferences
+    }
+}
+
+private struct EditMyWorkReorderDropDelegate: DropDelegate {
+    let target: MyWorkPreference
+    @Binding var items: [MyWorkPreference]
+    @Binding var draggingItem: MyWorkPreference?
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingItem,
+              draggingItem.id != target.id,
+              let fromIdx = items.firstIndex(of: draggingItem),
+              let toIdx = items.firstIndex(of: target) else { return }
+        HapticFeedback.selection()
+        withAnimation(FluidMotion.snappy) {
+            items.move(fromOffsets: IndexSet(integer: fromIdx), toOffset: toIdx > fromIdx ? toIdx + 1 : toIdx)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingItem = nil
+        return true
     }
 }

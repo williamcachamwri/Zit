@@ -45,57 +45,78 @@ struct RepositoryDetailView: View {
                     .frame(maxWidth: .infinity)
             } else if let repo = repository {
                 VStack(alignment: .leading, spacing: 0) {
-                    if repo.isArchived {
-                        HStack(spacing: 10) {
-                            OcticonView(name: "archive", size: 15)
-                                .foregroundStyle(PrimerPalette.fgAttention)
-                            Text("This repository has been archived by the owner. It is now read-only.")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(PrimerPalette.fgAttention)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(PrimerPalette.bgAttentionMuted)
-                        .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
-                        .padding(.bottom, 12)
-                    }
-
-                    headerSection(repo)
-                        .padding(.bottom, 16)
-
-                    actionBarFourButtons(repo)
-                        .padding(.bottom, 18)
-
-                    if let statusBanner {
-                        Text(statusBanner)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(PrimerPalette.fgAccent)
+                    // Band 1 (`PrimerPalette.canvasElevated` `#0F141B` — `media_1796148817395_630a6a58.jpg`)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if repo.isArchived {
+                            HStack(spacing: 10) {
+                                OcticonView(name: "archive", size: 15)
+                                    .foregroundStyle(PrimerPalette.fgAttention)
+                                Text("This repository has been archived by the owner. It is now read-only.")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(PrimerPalette.fgAttention)
+                                Spacer()
+                            }
                             .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(PrimerPalette.bgAttentionMuted)
+                            .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
                             .padding(.bottom, 12)
+                        }
+
+                        headerSection(repo)
+                            .padding(.top, 8)
+                            .padding(.bottom, 16)
+
+                        actionBarFourButtons(repo)
+                            .padding(.bottom, 18)
+
+                        if let statusBanner {
+                            Text(statusBanner)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 12)
+                        }
+
+                        Divider().background(PrimerPalette.hairline)
+
+                        primaryMenuRows(repo)
                     }
+                    .background(PrimerPalette.canvasElevated)
 
                     Divider().background(PrimerPalette.hairline)
 
-                    primaryMenuRows(repo)
+                    // Recessed Band A (`PrimerPalette.bgDefault` `#01030A` — `⑂ main   Change branch`)
+                    branchHeaderBand(repo)
 
-                    thickSectionSeparator
+                    Divider().background(PrimerPalette.hairline)
 
-                    branchAndCodeRows(repo)
+                    // Band 2 (`PrimerPalette.canvasElevated` `#0F141B` — `Code` & `Commits`)
+                    codeAndCommitsRows(repo)
+                        .background(PrimerPalette.canvasElevated)
+
+                    Divider().background(PrimerPalette.hairline)
 
                     if (readmeHTML != nil && !(readmeHTML?.isEmpty ?? true)) || (readmeMarkdown != nil && !(readmeMarkdown?.isEmpty ?? true)) {
-                        thickSectionSeparator
-                        readmeContainerSection(repo)
+                        // Recessed Band B (`PrimerPalette.bgDefault` `#01030A` — `ⓘ README.md   Edit`)
+                        readmeHeaderBand(repo)
+
+                        Divider().background(PrimerPalette.hairline)
+
+                        // Band 3 (`PrimerPalette.canvasElevated` `#0F141B` — Rendered README body)
+                        readmeBodySection(repo)
+                            .background(PrimerPalette.canvasElevated)
+
+                        Divider().background(PrimerPalette.hairline)
                     }
                 }
-                .padding(.top, 8)
                 .padding(.bottom, 100)
             } else if let errorMessage {
                 ContentUnavailableView("Repository Unavailable", systemImage: "book.closed", description: Text(errorMessage))
                     .padding(.top, 70)
             }
         }
-        .background(PrimerPalette.canvasPrimary)
+        .background(PrimerPalette.bgDefault)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -208,14 +229,6 @@ struct RepositoryDetailView: View {
         .task(id: "\(owner)/\(name)") {
             await loadRepository(bypassCache: false)
         }
-    }
-
-    private var thickSectionSeparator: some View {
-        Rectangle()
-            .fill(Color.black.opacity(0.35))
-            .frame(height: 12)
-            .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
-            .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
     }
 
     // MARK: - Header (`photo_4_2026-12-01_01-37-59.jpg`)
@@ -501,8 +514,8 @@ struct RepositoryDetailView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
+                        .background(Color(red: 0.114, green: 0.133, blue: 0.169), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.8))
                     }
                     .buttonStyle(TactilePressStyle(pressedScale: 0.99))
                     .padding(.leading, 64)
@@ -576,30 +589,33 @@ struct RepositoryDetailView: View {
         }
     }
 
-    // MARK: - Section 2 Branch + Code + Commits (`photo_5_2026-12-01_01-37-59.jpg`)
+    // MARK: - Recessed Band A + Elevated Band 2 (`media_1796148817395_630a6a58.jpg`)
 
-    private func branchAndCodeRows(_ repo: GitHubRepository) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                OcticonView(name: "git-branch", size: 17)
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                Text(effectiveBranch)
-                    .font(ZitTypography.mono(15, weight: .medium))
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                    .lineLimit(1)
-                Spacer()
-                Button("Change branch") {
-                    HapticFeedback.tap()
-                    showBranchPicker = true
-                }
-                .font(.system(size: 15.5, weight: .medium))
-                .foregroundStyle(PrimerPalette.fgAccent)
+    private func branchHeaderBand(_ repo: GitHubRepository) -> some View {
+        HStack(spacing: 12) {
+            OcticonView(name: "git-branch", size: 16)
+                .foregroundStyle(PrimerPalette.fgMuted)
+            Text(effectiveBranch)
+                .font(ZitTypography.mono(15, weight: .medium))
+                .foregroundStyle(PrimerPalette.fgMuted)
+                .lineLimit(1)
+            Spacer()
+            Button("Change branch") {
+                HapticFeedback.tap()
+                showBranchPicker = true
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(PrimerPalette.fgAccent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 22)
+        .padding(.bottom, 13)
+        .frame(maxWidth: .infinity)
+        .background(PrimerPalette.bgDefault)
+    }
 
-            Divider().background(PrimerPalette.hairline)
-
+    private func codeAndCommitsRows(_ repo: GitHubRepository) -> some View {
+        VStack(spacing: 0) {
             repoRowButton(
                 title: "Code",
                 octicon: "file-code",
@@ -622,43 +638,45 @@ struct RepositoryDetailView: View {
         }
     }
 
-    // MARK: - Section 3 README (`photo_5_2026-12-01_01-37-59.jpg`)
+    // MARK: - Recessed Band B + Elevated Band 3 README (`media_1796148817395_630a6a58.jpg`)
 
-    private func readmeContainerSection(_ repo: GitHubRepository) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 16))
-                    .foregroundStyle(PrimerPalette.fgMuted)
+    private func readmeHeaderBand(_ repo: GitHubRepository) -> some View {
+        HStack(spacing: 10) {
+            OcticonView(name: "info", size: 16)
+                .foregroundStyle(PrimerPalette.fgMuted)
 
-                Text(activeReadmeFilename)
-                    .font(ZitTypography.mono(15, weight: .medium))
-                    .foregroundStyle(PrimerPalette.fgMuted)
+            Text(activeReadmeFilename)
+                .font(ZitTypography.mono(15, weight: .medium))
+                .foregroundStyle(PrimerPalette.fgMuted)
 
-                if activeReadmeFilename != "README.md" {
-                    Button("Reset") {
-                        activeReadmeFilename = "README.md"
-                        Task { await reloadReadmeForActiveBranch(bypassCache: false) }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PrimerPalette.fgAccent)
+            if activeReadmeFilename != "README.md" {
+                Button("Reset") {
+                    activeReadmeFilename = "README.md"
+                    Task { await reloadReadmeForActiveBranch(bypassCache: false) }
                 }
-
-                Spacer()
-
-                if repo.viewerCanPush && !repo.isArchived {
-                    Button("Edit") {
-                        navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: effectiveBranch, path: activeReadmeFilename))
-                    }
-                    .font(.system(size: 15.5, weight: .medium))
-                    .foregroundStyle(PrimerPalette.fgAccent)
-                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PrimerPalette.fgAccent)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
 
-            Divider().background(PrimerPalette.hairline)
+            Spacer()
 
+            if repo.viewerCanPush && !repo.isArchived {
+                Button("Edit") {
+                    navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: effectiveBranch, path: activeReadmeFilename))
+                }
+                .font(.system(size: 15.5, weight: .medium))
+                .foregroundStyle(PrimerPalette.fgAccent)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 22)
+        .padding(.bottom, 13)
+        .frame(maxWidth: .infinity)
+        .background(PrimerPalette.bgDefault)
+    }
+
+    private func readmeBodySection(_ repo: GitHubRepository) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let readmeHTML, !readmeHTML.isEmpty {
                 NativeGitHubReadmeWebView(
                     htmlBody: readmeHTML,
@@ -690,6 +708,7 @@ struct RepositoryDetailView: View {
                 .padding(16)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func repoRowButton(
@@ -831,7 +850,7 @@ struct RepositoryDetailView: View {
     }
 }
 
-// MARK: - File Tree Browser (with Programming Language Logos!)
+// MARK: - File Tree Browser (`media_1796148822391_c231269c.png` 100% parity)
 
 struct RepoFileTreeBrowserView: View {
     @Environment(\.dismiss) private var dismiss
@@ -843,6 +862,8 @@ struct RepoFileTreeBrowserView: View {
 
     @State private var items: [FileTreeItem] = []
     @State private var filterText: String = ""
+    @State private var showFilterBar: Bool = false
+    @State private var showScopedRepoSearch: Bool = false
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
 
@@ -852,88 +873,174 @@ struct RepoFileTreeBrowserView: View {
         return items.filter { $0.name.lowercased().contains(q) }
     }
 
+    private var webTreeURL: URL? {
+        if path.isEmpty {
+            return URL(string: "https://github.com/\(owner)/\(name)/tree/\(branch)")
+        }
+        return URL(string: "https://github.com/\(owner)/\(name)/tree/\(branch)/\(path)")
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            if !path.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        OcticonView(name: "repo", size: 13)
+        ScrollView {
+            VStack(spacing: 0) {
+                if showFilterBar {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(PrimerPalette.fgMuted)
-                        Text("\(name) / \(path)")
-                            .font(ZitTypography.mono(12.5, weight: .medium))
-                            .foregroundStyle(PrimerPalette.fgMuted)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-                Divider().background(PrimerPalette.hairline)
-            }
-
-            List {
-                if !isLoading && visibleItems.isEmpty {
-                    ContentUnavailableView("Empty Directory", systemImage: "folder", description: Text(errorMessage ?? "No files match your filter."))
-                        .listRowBackground(PrimerPalette.canvasPrimary)
-                } else {
-                    ForEach(visibleItems) { item in
-                        Button {
-                            HapticFeedback.tap()
-                            if item.type == .tree {
-                                navigationPath.append(ZitRoute.repoFileTree(owner: owner, name: name, branch: branch, path: item.path))
-                            } else {
-                                navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: branch, path: item.path))
+                        TextField("Filter files in directory", text: $filterText)
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !filterText.isEmpty {
+                            Button {
+                                filterText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(PrimerPalette.fgMuted)
                             }
-                        } label: {
-                            HStack(spacing: 12) {
-                                if item.type == .tree {
-                                    OcticonView(name: "file-directory-fill", size: 19)
-                                        .foregroundStyle(Color(red: 0.345, green: 0.651, blue: 1.0))
-                                } else if item.type == .submodule {
-                                    OcticonView(name: "file-submodule", size: 18)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                } else {
-                                    ProgrammingLanguageIconView(languageOrPath: item.name, size: 20)
-                                }
-
-                                Text(item.name)
-                                    .font(.system(size: 15.5, weight: item.type == .tree ? .medium : .regular))
-                                    .foregroundStyle(PrimerPalette.fgDefault)
-                                    .lineLimit(1)
-
-                                Spacer()
-
-                                if let size = item.size, item.type == .blob, size > 0 {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                        .font(.caption)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                }
-
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
-                            }
-                            .padding(.vertical, 3)
                         }
-                        .listRowBackground(PrimerPalette.canvasPrimary)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(PrimerPalette.canvasElevated)
+
+                    Divider().background(PrimerPalette.hairline)
+                }
+
+                if isLoading && items.isEmpty {
+                    ProgressView()
+                        .padding(.top, 90)
+                        .frame(maxWidth: .infinity)
+                } else if visibleItems.isEmpty {
+                    ContentUnavailableView(
+                        "Empty Directory",
+                        systemImage: "folder",
+                        description: Text(errorMessage ?? "No files match your filter.")
+                    )
+                    .padding(.top, 70)
+                } else {
+                    Divider().background(PrimerPalette.hairline)
+
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(visibleItems.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                HapticFeedback.tap()
+                                if item.type == .tree {
+                                    navigationPath.append(ZitRoute.repoFileTree(owner: owner, name: name, branch: branch, path: item.path))
+                                } else {
+                                    navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: branch, path: item.path))
+                                }
+                            } label: {
+                                HStack(spacing: 14) {
+                                    if item.type == .tree {
+                                        OcticonView(name: "file-directory-fill", size: 20)
+                                            .foregroundStyle(Color(red: 0.329, green: 0.682, blue: 1.0))
+                                            .frame(width: 22, height: 22)
+                                    } else if item.type == .submodule {
+                                        OcticonView(name: "file-submodule", size: 19)
+                                            .foregroundStyle(PrimerPalette.fgMuted)
+                                            .frame(width: 22, height: 22)
+                                    } else {
+                                        ProgrammingLanguageIconView(languageOrPath: item.name, size: 20)
+                                            .frame(width: 22, height: 22)
+                                    }
+
+                                    Text(item.name)
+                                        .font(.system(size: 16.5, weight: .regular))
+                                        .foregroundStyle(PrimerPalette.fgDefault)
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 8)
+
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(PrimerPalette.fgSubtle)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 14)
+                                .background(PrimerPalette.canvasElevated)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(TactilePressStyle(pressedScale: 0.995))
+
+                            if idx + 1 < visibleItems.count {
+                                Divider()
+                                    .background(PrimerPalette.hairline)
+                                    .padding(.leading, 52)
+                                    .background(PrimerPalette.canvasElevated)
+                            }
+                        }
+                    }
+
+                    Divider().background(PrimerPalette.hairline)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .refreshable {
-                await loadContents(bypassCache: true)
-            }
+            .padding(.bottom, 100)
         }
-        .background(PrimerPalette.canvasPrimary)
-        .searchable(text: $filterText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filter files")
-        .overlay {
-            if isLoading && items.isEmpty { ProgressView() }
+        .background(PrimerPalette.bgDefault)
+        .refreshable {
+            await loadContents(bypassCache: true)
         }
-        .navigationTitle(path.isEmpty ? name : (path as NSString).lastPathComponent)
+        .navigationTitle(path.isEmpty ? "" : (path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NativeToolbarBackButton { dismiss() }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        withAnimation(FluidMotion.snappy) {
+                            showFilterBar.toggle()
+                            if !showFilterBar { filterText = "" }
+                        }
+                    } label: {
+                        Label(showFilterBar ? "Hide Filter" : "Filter Directory", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+
+                    if let webTreeURL {
+                        Button {
+                            UIPasteboard.general.string = webTreeURL.absoluteString
+                            HapticFeedback.selection()
+                        } label: {
+                            Label("Copy Link", systemImage: "link")
+                        }
+
+                        ShareLink(item: webTreeURL) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
+
+                        Button {
+                            UIApplication.shared.open(webTreeURL)
+                        } label: {
+                            Label("Open in Safari", systemImage: "safari")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .accessibilityLabel("Directory Options")
+
+                Button {
+                    HapticFeedback.tap()
+                    showScopedRepoSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .accessibilityLabel("Search in \(name)")
+            }
+        }
+        .fullScreenCover(isPresented: $showScopedRepoSearch) {
+            GlobalSearchView(initialQuery: "repo:\(owner)/\(name) ") { selectedRoute in
+                showScopedRepoSearch = false
+                navigationPath.append(selectedRoute)
             }
         }
         .task(id: "\(owner)/\(name)/\(branch)/\(path)") {
@@ -967,7 +1074,7 @@ struct RepoCodeFileView: View {
     @State private var rawContent: String = ""
     @State private var renderedMarkdownHTML: String?
     @State private var showRenderedMarkdown: Bool = true
-    @State private var wrapLines: Bool = true
+    @AppStorage("com.zit.settings.lineWrapping") private var wrapLines: Bool = true
     @State private var copiedToast: Bool = false
     @State private var isLoading: Bool = true
     @State private var loadErrorMessage: String?

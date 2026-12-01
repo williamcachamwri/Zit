@@ -77,6 +77,7 @@ struct InboxNotificationsView: View {
     // Multi-select mode (`photo_12_2026-12-01_03-13-41.jpg`)
     @State private var isSelecting: Bool = false
     @State private var selectedThreadIDs: Set<String> = []
+    @State private var resolvingThreadID: String? = nil
 
     private var hasDirtyFilters: Bool {
         focusedOnly || unreadOnly || !selectedRepositories.isEmpty || reasonFilter != .all || typeFilter != .all
@@ -595,9 +596,14 @@ struct InboxNotificationsView: View {
                                 .foregroundStyle(PrimerPalette.fgAttention)
                         }
 
-                        Text(RelativeTimeFormatter.compactString(from: thread.updatedAt))
-                            .font(.system(size: 14))
-                            .foregroundStyle(PrimerPalette.fgMuted)
+                        if resolvingThreadID == thread.id {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text(RelativeTimeFormatter.compactString(from: thread.updatedAt))
+                                .font(.system(size: 14))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
                     }
 
                     Text(thread.subjectTitle)
@@ -750,7 +756,17 @@ struct InboxNotificationsView: View {
                 navigationPath.append(ZitRoute.issues(login: sessionStore.activeLogin, repoScope: t.repoFullName))
             }
         case "CheckSuite":
-            navigationPath.append(ZitRoute.repoActions(owner: t.repoOwner, name: t.repoName))
+            guard resolvingThreadID == nil else { return }
+            resolvingThreadID = t.id
+            Task {
+                let matchedRun = await GitHubAPIClient.shared.resolveWorkflowRunForNotification(thread: t)
+                resolvingThreadID = nil
+                if let matchedRun {
+                    navigationPath.append(ZitRoute.workflowRunDetail(owner: t.repoOwner, name: t.repoName, run: matchedRun))
+                } else {
+                    navigationPath.append(ZitRoute.repoActions(owner: t.repoOwner, name: t.repoName))
+                }
+            }
         case "Release":
             navigationPath.append(ZitRoute.repoReleases(owner: t.repoOwner, name: t.repoName))
         case "Discussion":

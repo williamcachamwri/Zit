@@ -16,6 +16,7 @@ struct RootTabContainerView: View {
         case favorites
         case shortcuts
         case createShortcut
+        case editMyWork
         case comment(owner: String, repo: String, number: Int, isPR: Bool)
 
         var id: String {
@@ -23,6 +24,7 @@ struct RootTabContainerView: View {
             case .favorites: "favorites"
             case .shortcuts: "shortcuts"
             case .createShortcut: "createShortcut"
+            case .editMyWork: "editMyWork"
             case .comment(let o, let r, let n, _): "comment-\(o)-\(r)-\(n)"
             }
         }
@@ -66,6 +68,8 @@ struct RootTabContainerView: View {
                 CreateShortcutSheetView { created in
                     sessionStore.homeShortcuts.append(created)
                 }
+            case .editMyWork:
+                EditMyWorkSheet()
             case .comment(let owner, let repo, let number, let isPR):
                 NativeCommentComposerSheet(
                     owner: owner,
@@ -114,7 +118,7 @@ struct RootTabContainerView: View {
                 }
             }
 
-            // Fixed Ảnh 1: ONLY the 24pt Copilot icon (`octicon-copilot-24`), NO wide "GitHub Copilot" wordmark!
+            // ONLY the 24pt Copilot icon (`octicon-copilot-24`), NO wide "GitHub Copilot" wordmark!
             Tab("Copilot", image: "octicon-copilot-24", value: .copilot) {
                 NavigationStack(path: $copilotPath) {
                     CopilotChatView(navigationPath: $copilotPath)
@@ -152,7 +156,7 @@ struct RootTabContainerView: View {
                 homePath = NavigationPath()
                 homePath.append(ZitRoute.repositoryDetail(owner: comps[0], name: comps[1]))
             }
-        case "actions":
+        case "actions", "workflows":
             if comps.count >= 2 {
                 homePath = NavigationPath()
                 homePath.append(ZitRoute.repoActions(owner: comps[0], name: comps[1]))
@@ -171,6 +175,56 @@ struct RootTabContainerView: View {
             if comps.count >= 3, let num = Int(comps[2]) {
                 homePath = NavigationPath()
                 homePath.append(ZitRoute.pullRequestDetail(owner: comps[0], repo: comps[1], number: num))
+                if comps.count >= 4 {
+                    let sub = comps[3].lowercased()
+                    Task {
+                        try? await Task.sleep(for: .seconds(2.8))
+                        if sub == "info" {
+                            NotificationCenter.default.post(name: .zitDeepLinkOpenDetailInfo, object: nil)
+                        } else {
+                            NotificationCenter.default.post(name: .zitDeepLinkScrollAnchor, object: sub)
+                        }
+                    }
+                }
+            }
+        case "badge":
+            if comps.count >= 2 {
+                homePath = NavigationPath()
+                homePath.append(ZitRoute.profile(login: comps[0]))
+                let slug = comps[1].lowercased()
+                Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    NotificationCenter.default.post(name: .zitDeepLinkOpenAchievementSlug, object: slug)
+                }
+            }
+        case "step-log":
+            if comps.count >= 3, let jobID = Int(comps[2]) {
+                let owner = comps[0]
+                let repo = comps[1]
+                let stepNum = comps.count >= 4 ? Int(comps[3]) : nil
+                Task {
+                    if let job = await GitHubAPIClient.shared.fetchSingleWorkflowJob(owner: owner, name: repo, jobID: jobID) {
+                        var wfTitle = ""
+                        if job.runID > 0,
+                           let runs = try? await GitHubAPIClient.shared.fetchRepoWorkflowRuns(owner: owner, name: repo),
+                           let matched = runs.first(where: { $0.databaseID == job.runID }) {
+                            wfTitle = "\(matched.name) / \(job.name) (\(matched.event))"
+                        }
+                        let step = stepNum.flatMap { sn in job.steps.first(where: { $0.number == sn }) } ?? job.steps.first
+                        homePath = NavigationPath()
+                        homePath.append(ZitRoute.workflowStepLogs(owner: owner, name: repo, runTitle: wfTitle, job: job, focusedStep: step))
+                    }
+                }
+            }
+        case "pr-files":
+            if comps.count >= 3, let num = Int(comps[2]) {
+                homePath = NavigationPath()
+                homePath.append(ZitRoute.pullRequestFiles(owner: comps[0], repo: comps[1], number: num))
+            }
+        case "pr-commits":
+            if comps.count >= 3, let num = Int(comps[2]) {
+                homePath = NavigationPath()
+                homePath.append(ZitRoute.pullRequestCommits(owner: comps[0], repo: comps[1], number: num))
             }
         case "issues":
             let target = comps.first ?? sessionStore.activeLogin
@@ -206,6 +260,8 @@ struct RootTabContainerView: View {
             deepLinkedSheet = .shortcuts
         case "create-shortcut":
             deepLinkedSheet = .createShortcut
+        case "edit-my-work":
+            deepLinkedSheet = .editMyWork
         case "comment":
             if comps.count >= 3, let num = Int(comps[2]) {
                 let isPR = comps.count >= 4 ? (comps[3].lowercased() == "pr") : true
@@ -257,68 +313,76 @@ extension View {
         self.navigationDestination(for: ZitRoute.self) { route in
             Group {
                 switch route {
-            case .profile(let login):
-                UserProfileView(login: login, navigationPath: path)
-            case .pullRequests(let login, let preset, let repoScope, let customQuery, let customTitle):
-                PullRequestsListView(
-                    login: login,
-                    filterPreset: preset,
-                    repoScope: repoScope,
-                    customQuery: customQuery,
-                    customTitle: customTitle,
-                    navigationPath: path
-                )
-            case .pullRequestDetail(let owner, let repo, let number):
-                PullRequestDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
-            case .issues(let login, let preset, let repoScope, let customQuery, let customTitle):
-                IssuesListView(
-                    login: login,
-                    filterPreset: preset,
-                    repoScope: repoScope,
-                    customQuery: customQuery,
-                    customTitle: customTitle,
-                    navigationPath: path
-                )
-            case .issueDetail(let owner, let repo, let number):
-                IssueDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
-            case .discussions(let login, let repoScope):
-                DiscussionsListView(login: login, repoScope: repoScope, navigationPath: path)
-            case .discussionDetail(let discussion):
-                DiscussionDetailView(discussion: discussion, navigationPath: path)
-            case .repositories(let login, let title):
-                RepositoriesListView(login: login, screenTitle: title, navigationPath: path)
-            case .repositoryDetail(let owner, let name):
-                RepositoryDetailView(owner: owner, name: name, navigationPath: path)
-            case .repoFileTree(let owner, let name, let branch, let subpath):
-                RepoFileTreeBrowserView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
-            case .repoCodeFile(let owner, let name, let branch, let subpath):
-                RepoCodeFileView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
-            case .repoCommits(let owner, let name, let branch):
-                RepoCommitsListView(owner: owner, name: name, branch: branch, navigationPath: path)
-            case .repoCommitDetail(let owner, let name, let sha):
-                RepoCommitDetailView(owner: owner, name: name, sha: sha, navigationPath: path)
-            case .repoReleases(let owner, let name):
-                RepoReleasesView(owner: owner, name: name, navigationPath: path)
-            case .repoActions(let owner, let name):
-                RepoActionsListView(owner: owner, name: name, navigationPath: path)
-            case .workflowRunDetail(let owner, let name, let run):
-                WorkflowRunDetailView(owner: owner, name: name, run: run, navigationPath: path)
-            case .workflowJobLogs(let owner, let name, let runTitle, let job):
-                WorkflowJobStepsAndLogsView(owner: owner, name: name, runTitle: runTitle, job: job)
-            case .repoUsers(let owner, let name, let kind):
-                RepoUsersListView(owner: owner, name: name, kind: kind, navigationPath: path)
-            case .starred(let login):
-                StarredRepositoriesView(login: login, navigationPath: path)
-            case .organizations(let login):
-                OrganizationsAndFollowView(login: login, mode: .organizations, navigationPath: path)
-            case .followList(let login, let kind):
-                OrganizationsAndFollowView(login: login, mode: .follow(kind: kind), navigationPath: path)
-            case .achievementsVault(let login, let achievements, let highlights):
-                AchievementsVaultView(login: login, unlockedAchievements: achievements, profileHighlights: highlights)
-            case .trending:
-                TrendingRepositoriesView(navigationPath: path)
-            case .awesomeLists:
-                AwesomeListsView(navigationPath: path)
+                case .profile(let login):
+                    UserProfileView(login: login, navigationPath: path)
+                case .pullRequests(let login, let preset, let repoScope, let customQuery, let customTitle):
+                    PullRequestsListView(
+                        login: login,
+                        filterPreset: preset,
+                        repoScope: repoScope,
+                        customQuery: customQuery,
+                        customTitle: customTitle,
+                        navigationPath: path
+                    )
+                case .pullRequestDetail(let owner, let repo, let number):
+                    PullRequestDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
+                case .pullRequestFiles(let owner, let repo, let number):
+                    PullRequestFilesChangedView(owner: owner, repo: repo, number: number)
+                case .pullRequestCommits(let owner, let repo, let number):
+                    PullRequestCommitsListView(owner: owner, repo: repo, number: number, navigationPath: path)
+                case .issues(let login, let preset, let repoScope, let customQuery, let customTitle):
+                    IssuesListView(
+                        login: login,
+                        filterPreset: preset,
+                        repoScope: repoScope,
+                        customQuery: customQuery,
+                        customTitle: customTitle,
+                        navigationPath: path
+                    )
+                case .issueDetail(let owner, let repo, let number):
+                    IssueDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
+                case .discussions(let login, let repoScope):
+                    DiscussionsListView(login: login, repoScope: repoScope, navigationPath: path)
+                case .discussionDetail(let discussion):
+                    DiscussionDetailView(discussion: discussion, navigationPath: path)
+                case .repositories(let login, let title):
+                    RepositoriesListView(login: login, screenTitle: title, navigationPath: path)
+                case .repositoryDetail(let owner, let name):
+                    RepositoryDetailView(owner: owner, name: name, navigationPath: path)
+                case .repoFileTree(let owner, let name, let branch, let subpath):
+                    RepoFileTreeBrowserView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
+                case .repoCodeFile(let owner, let name, let branch, let subpath):
+                    RepoCodeFileView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
+                case .repoCommits(let owner, let name, let branch):
+                    RepoCommitsListView(owner: owner, name: name, branch: branch, navigationPath: path)
+                case .repoCommitDetail(let owner, let name, let sha):
+                    RepoCommitDetailView(owner: owner, name: name, sha: sha, navigationPath: path)
+                case .repoReleases(let owner, let name):
+                    RepoReleasesView(owner: owner, name: name, navigationPath: path)
+                case .repoActions(let owner, let name):
+                    RepoActionsListView(owner: owner, name: name, navigationPath: path)
+                case .repoWorkflowRuns(let owner, let name, let workflow):
+                    SingleWorkflowRunsView(owner: owner, name: name, workflow: workflow, navigationPath: path)
+                case .workflowRunDetail(let owner, let name, let run):
+                    WorkflowRunDetailView(owner: owner, name: name, run: run, navigationPath: path)
+                case .workflowJobLogs(let owner, let name, let runTitle, let job):
+                    WorkflowJobStepsAndLogsView(owner: owner, name: name, runTitle: runTitle, job: job, navigationPath: path)
+                case .workflowStepLogs(let owner, let name, let runTitle, let job, let focusedStep):
+                    WorkflowStepLogsView(owner: owner, name: name, runTitle: runTitle, job: job, focusedStep: focusedStep)
+                case .repoUsers(let owner, let name, let kind):
+                    RepoUsersListView(owner: owner, name: name, kind: kind, navigationPath: path)
+                case .starred(let login):
+                    StarredRepositoriesView(login: login, navigationPath: path)
+                case .organizations(let login):
+                    OrganizationsAndFollowView(login: login, mode: .organizations, navigationPath: path)
+                case .followList(let login, let kind):
+                    OrganizationsAndFollowView(login: login, mode: .follow(kind: kind), navigationPath: path)
+                case .achievementsVault(let login, let achievements, let highlights):
+                    AchievementsVaultView(login: login, unlockedAchievements: achievements, profileHighlights: highlights)
+                case .trending:
+                    TrendingRepositoriesView(navigationPath: path)
+                case .awesomeLists:
+                    AwesomeListsView(navigationPath: path)
                 case .settings:
                     SettingsAndSecurityView()
                 }

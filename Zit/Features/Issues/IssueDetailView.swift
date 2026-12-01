@@ -2,10 +2,10 @@ import SwiftUI
 import UIKit
 
 /// 100% IPA-identical Issue Detail View:
-/// Header + state pill (`Open`, `Closed`, `Not planned`), GFM `bodyHTML` description with inline Issue/PR unfurls,
-/// interactive `NativeReactionBarView`, `Linked pull requests` (`closedByPullRequestsReferences`),
-/// full interactive Timeline (tappable cross-reference cards, commit references, comment `•••` quote/edit/delete menu),
-/// and `NativeCommentComposerSheet` with full Markdown formatting toolbar!
+/// - Seamless elevated Header + Description card (`Open` / `Closed` / `Not planned`, GFM `bodyHTML` with inline Issue/PR unfurls, reactions)
+/// - `Linked pull requests` (`closedByPullRequestsReferences`)
+/// - Full interactive Conversation Timeline (`Load N more items` wavy zig-zag break with cursor pagination, continuous `x = 30pt` timeline rail, full-width edge-to-edge comment cards)
+/// - Floating `Comment` + `(ⓘ)` Liquid Glass cluster opening `IssuePRMetadataSheet`!
 struct IssueDetailView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
@@ -19,9 +19,17 @@ struct IssueDetailView: View {
     @State private var timeline: [TimelineItem] = []
     @State private var knownReferences: [CrossReferenceTarget] = []
     @State private var isLoading: Bool = true
+    @State private var isLoadingEarlierTimeline: Bool = false
+    @State private var loadedRawTimelineCount: Int = 1
     @State private var errorMessage: String?
     @State private var composerRequest: ActiveCommentComposerRequest?
     @State private var showInfoSheet: Bool = false
+
+    private var hiddenTimelineItemsCount: Int {
+        guard let issue, issue.timelineHasPreviousPage else { return 0 }
+        let remaining = issue.totalTimelineCount - loadedRawTimelineCount
+        return max(1, remaining)
+    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -32,48 +40,22 @@ struct IssueDetailView: View {
                         .frame(maxWidth: .infinity)
                 } else if let issueData = issue {
                     VStack(alignment: .leading, spacing: 0) {
-                        headerSection(issueData)
-
-                        Divider().background(PrimerPalette.hairline)
-
-                        descriptionCard(issueData)
+                        VStack(alignment: .leading, spacing: 0) {
+                            headerSection(issueData)
+                            descriptionCard(issueData)
+                        }
+                        .background(PrimerPalette.canvasElevated)
+                        .overlay(alignment: .bottom) {
+                            Divider().background(PrimerPalette.hairline)
+                        }
 
                         if !issueData.linkedPullRequests.isEmpty {
-                            thickSectionDivider
                             linkedPullRequestsSection(issueData.linkedPullRequests)
                         }
 
-                        thickSectionDivider
-
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, ev in
-                                TimelineEventRowView(
-                                    item: $timeline[idx],
-                                    repoOwner: owner,
-                                    repoName: repo,
-                                    knownReferences: knownReferences,
-                                    onNavigate: { route in
-                                        navigationPath.append(route)
-                                    },
-                                    onQuoteReply: { quotedBody in
-                                        openQuoteReply(from: quotedBody)
-                                    },
-                                    onEditComment: { commentDBID, currentMarkdown in
-                                        composerRequest = ActiveCommentComposerRequest(
-                                            mode: .editIssueOrPRComment(commentDatabaseID: commentDBID, isPullRequest: false),
-                                            initialMarkdown: currentMarkdown,
-                                            editingTimelineItemID: ev.id
-                                        )
-                                    },
-                                    onDeleteComment: { commentDBID in
-                                        Task { await deleteComment(commentDatabaseID: commentDBID, timelineID: ev.id) }
-                                    }
-                                )
-                            }
-                        }
-                        .padding(16)
+                        conversationTimelineSection(issueData)
                     }
-                    .padding(.bottom, 120)
+                    .padding(.bottom, 128)
                 } else if let errorMessage {
                     ContentUnavailableView("Issue Unavailable", systemImage: "exclamationmark.circle", description: Text(errorMessage))
                         .padding(.top, 70)
@@ -93,7 +75,9 @@ struct IssueDetailView: View {
                             editingTimelineItemID: nil
                         )
                     },
-                    onInfo: { showInfoSheet = true }
+                    onInfo: {
+                        showInfoSheet = true
+                    }
                 )
                 .padding(.trailing, 16)
                 .padding(.bottom, 16)
@@ -119,6 +103,12 @@ struct IssueDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        showInfoSheet = true
+                    } label: {
+                        Label("Issue Info", systemImage: "info.circle")
+                    }
+
+                    Button {
                         composerRequest = ActiveCommentComposerRequest(
                             mode: .newIssueOrPRComment(isPullRequest: false),
                             initialMarkdown: "",
@@ -127,6 +117,8 @@ struct IssueDetailView: View {
                     } label: {
                         Label("New Comment", systemImage: "bubble.left")
                     }
+
+                    Divider()
 
                     Button {
                         UIPasteboard.general.string = "https://github.com/\(owner)/\(repo)/issues/\(number)"
@@ -166,17 +158,18 @@ struct IssueDetailView: View {
             )
         }
         .sheet(isPresented: $showInfoSheet) {
-            if let issue {
-                MetadataInspectorSheet(
-                    title: "Issue #\(String(issue.number))",
-                    labels: issue.labels,
-                    author: issue.authorLogin,
-                    createdAt: issue.createdAt,
-                    linkedTargetsTitle: "Linked pull requests",
-                    linkedTargets: issue.linkedPullRequests,
+            if let issueBinding = Binding($issue) {
+                IssuePRMetadataSheet(
+                    owner: owner,
+                    repo: repo,
+                    number: number,
+                    mode: .issue(issueBinding),
                     onSelectTarget: { target in
                         showInfoSheet = false
                         openCrossReferenceTarget(target)
+                    },
+                    onDidMutate: {
+                        Task { await loadIssue(bypassCache: true) }
                     }
                 )
             }
@@ -184,14 +177,6 @@ struct IssueDetailView: View {
         .task(id: "\(owner)/\(repo)#\(number)") {
             await loadIssue(bypassCache: false)
         }
-    }
-
-    private var thickSectionDivider: some View {
-        Rectangle()
-            .fill(Color.black.opacity(0.35))
-            .frame(height: 10)
-            .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
-            .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
     }
 
     private func headerSection(_ issueData: GitHubIssueSummary) -> some View {
@@ -220,9 +205,16 @@ struct IssueDetailView: View {
                     .frame(width: 22, height: 22)
                     .clipShape(.circle)
 
-                    Text(verbatim: "\(owner) / \(repo) #\(number)")
-                        .font(.system(size: 15))
-                        .foregroundStyle(PrimerPalette.fgMuted)
+                    HStack(spacing: 4) {
+                        Text(verbatim: "\(owner) / ")
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        + Text(verbatim: repo)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        + Text(verbatim: " #\(number)")
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+                    .font(.system(size: 15))
                 }
             }
             .buttonStyle(.plain)
@@ -233,7 +225,9 @@ struct IssueDetailView: View {
 
             IssuePRStatePill(kind: stateKind)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
     }
 
     private func descriptionCard(_ issueData: GitHubIssueSummary) -> some View {
@@ -264,7 +258,7 @@ struct IssueDetailView: View {
                         Text(issueData.authorLogin)
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(PrimerPalette.fgDefault)
-                        Text("· \(RelativeTimeFormatter.compactString(from: issueData.createdAt))")
+                        Text("· \(RelativeTimeFormatter.compactString(from: issueData.createdAt))\(issueData.wasEdited ? " · edited" : "")")
                             .font(.system(size: 14.5))
                             .foregroundStyle(PrimerPalette.fgMuted)
                     }
@@ -327,18 +321,18 @@ struct IssueDetailView: View {
                 reactions: reactionsBinding
             )
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 16)
     }
 
     // MARK: - Linked Pull Requests (`closedByPullRequestsReferences` — `label.linkedPullRequestsTitle`)
 
     private func linkedPullRequestsSection(_ targets: [CrossReferenceTarget]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                OcticonView(name: "git-pull-request", size: 16)
-                    .foregroundStyle(PrimerPalette.fgMuted)
+            HStack(spacing: 6) {
                 Text("Linked pull requests")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 17.5, weight: .bold))
                     .foregroundStyle(PrimerPalette.fgDefault)
                 Text("(\(targets.count))")
                     .font(.subheadline)
@@ -346,30 +340,120 @@ struct IssueDetailView: View {
                 Spacer()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 13)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
 
-            Divider().background(PrimerPalette.hairline)
+            VStack(spacing: 0) {
+                ForEach(Array(targets.enumerated()), id: \.element.id) { idx, target in
+                    Button {
+                        HapticFeedback.tap()
+                        openCrossReferenceTarget(target)
+                    } label: {
+                        CrossReferenceCardRow(
+                            target: target,
+                            currentOwner: owner,
+                            currentRepo: repo
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(TactilePressStyle(pressedScale: 0.99))
 
-            ForEach(Array(targets.enumerated()), id: \.element.id) { idx, target in
-                Button {
-                    HapticFeedback.tap()
-                    openCrossReferenceTarget(target)
-                } label: {
-                    CrossReferenceCardRow(
-                        target: target,
-                        currentOwner: owner,
-                        currentRepo: repo
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    if idx + 1 < targets.count {
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 56)
+                    }
                 }
-                .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+            }
+            .background(PrimerPalette.canvasElevated)
+            .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
+            .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
+        }
+    }
 
-                if idx + 1 < targets.count {
-                    Divider().background(PrimerPalette.hairline).padding(.leading, 56)
+    private func conversationTimelineSection(_ issueData: GitHubIssueSummary) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !timeline.isEmpty || issueData.timelineHasPreviousPage {
+                Text("Activity")
+                    .font(.system(size: 17.5, weight: .bold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 20)
+                    .padding(.bottom, 10)
+            }
+
+            if issueData.timelineHasPreviousPage {
+                WavyLoadMoreTimelineBreakView(
+                    remainingCount: hiddenTimelineItemsCount,
+                    isLoading: isLoadingEarlierTimeline,
+                    onTap: {
+                        Task { await loadEarlierTimeline() }
+                    }
+                )
+            }
+
+            if !timeline.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, ev in
+                        TimelineEventRowView(
+                            item: $timeline[idx],
+                            repoOwner: owner,
+                            repoName: repo,
+                            subjectAuthorLogin: issueData.authorLogin,
+                            knownReferences: knownReferences,
+                            onNavigate: { route in
+                                navigationPath.append(route)
+                            },
+                            onQuoteReply: { quotedBody in
+                                openQuoteReply(from: quotedBody)
+                            },
+                            onEditComment: { commentDBID, currentMarkdown in
+                                composerRequest = ActiveCommentComposerRequest(
+                                    mode: .editIssueOrPRComment(commentDatabaseID: commentDBID, isPullRequest: false),
+                                    initialMarkdown: currentMarkdown,
+                                    editingTimelineItemID: ev.id
+                                )
+                            },
+                            onDeleteComment: { commentDBID in
+                                Task { await deleteComment(commentDatabaseID: commentDBID, timelineID: ev.id) }
+                            }
+                        )
+                    }
+                }
+                .padding(.top, 6)
+                .background(alignment: .leading) {
+                    Rectangle()
+                        .fill(PrimerPalette.hairline)
+                        .frame(width: 1.5)
+                        .padding(.leading, 29.25)
+                        .padding(.vertical, 4)
                 }
             }
         }
+    }
+
+    private func loadEarlierTimeline() async {
+        guard !isLoadingEarlierTimeline,
+              let cursor = issue?.timelineStartCursor,
+              !cursor.isEmpty else { return }
+        isLoadingEarlierTimeline = true
+        HapticFeedback.selection()
+        do {
+            let earlier = try await GitHubAPIClient.shared.fetchEarlierTimelineItems(
+                owner: owner,
+                name: repo,
+                number: number,
+                beforeCursor: cursor
+            )
+            let existingIDs = Set(timeline.map(\.id))
+            let deduped = earlier.items.filter { !existingIDs.contains($0.id) }
+            timeline.insert(contentsOf: deduped, at: 0)
+            loadedRawTimelineCount += max(earlier.rawLoadedCount, deduped.count)
+            self.issue?.timelineHasPreviousPage = earlier.hasPreviousPage
+            self.issue?.timelineStartCursor = earlier.startCursor
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoadingEarlierTimeline = false
     }
 
     private func openQuoteReply(from rawMarkdown: String) {
@@ -386,7 +470,7 @@ struct IssueDetailView: View {
 
     private func updateCommentInTimeline(id: String, newMarkdown: String, newBodyHTML: String?) {
         guard let idx = timeline.firstIndex(where: { $0.id == id }) else { return }
-        if case .comment(let cID, let dbID, let nodeID, let author, let avatar, let assoc, _, _, let createdAt, let reactions, let canUpdate, let canDelete) = timeline[idx].payload {
+        if case .comment(let cID, let dbID, let nodeID, let author, let avatar, let assoc, _, _, let createdAt, _, let reactions, let canUpdate, let canDelete) = timeline[idx].payload {
             timeline[idx] = TimelineItem(
                 id: id,
                 payload: .comment(
@@ -399,6 +483,7 @@ struct IssueDetailView: View {
                     body: newMarkdown,
                     bodyHTML: newBodyHTML,
                     createdAt: createdAt,
+                    wasEdited: true,
                     reactions: reactions,
                     viewerCanUpdate: canUpdate,
                     viewerCanDelete: canDelete
@@ -435,6 +520,7 @@ struct IssueDetailView: View {
             let res = try await GitHubAPIClient.shared.fetchIssueDetail(owner: owner, name: repo, number: number, bypassCache: bypassCache)
             self.issue = res.issue
             self.timeline = res.timeline
+            self.loadedRawTimelineCount = max(1, res.timeline.count)
             self.errorMessage = nil
 
             var seedRefs = res.issue.linkedPullRequests
@@ -457,7 +543,7 @@ struct IssueDetailView: View {
                     )
                 case .connectedReference(_, let target, _, _):
                     seedRefs.append(target)
-                case .comment(_, _, _, _, _, _, let body, _, _, _, _, _):
+                case .comment(_, _, _, _, _, _, let body, _, _, _, _, _, _):
                     allTexts.append(body)
                 default:
                     break
@@ -481,7 +567,7 @@ struct IssueDetailView: View {
                     title: res.issue.title,
                     subtitle: res.issue.authorLogin.caseInsensitiveCompare(sessionStore.activeLogin) == .orderedSame ? "You created" : nil,
                     commentCount: res.issue.commentCount,
-                    updatedAt: .now
+                    updatedAt: res.issue.updatedAt ?? .now
                 )
             )
         } catch {
