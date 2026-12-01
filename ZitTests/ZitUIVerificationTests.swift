@@ -209,5 +209,76 @@ struct ZitUIVerificationTests {
             settleNanoseconds: 300_000_000,
             snapshotName: "11_copilot_hub"
         )
+
+        // 11. Pair Extraordinaire Achievement Modal (`photo_13_2026-12-01_03-13-41.jpg` — green backdrop + Snything#1 unlock)
+        if let pairIdx = liveProfile.achievements.firstIndex(where: { $0.slug == "pair-extraordinaire" }) {
+            _ = try await renderAndSnapshot(
+                AchievementDetailModalPagerView(
+                    login: "williamcachamwri",
+                    achievements: liveProfile.achievements,
+                    initialIndex: pairIdx,
+                    onNavigateToItem: { _ in }
+                ),
+                in: window,
+                settleNanoseconds: 1_200_000_000,
+                snapshotName: "12_pair_extraordinaire_modal"
+            )
+        }
+
+        // 12. Native Comment Composer + Markdown Formatting Bar (`NativeCommentComposerSheet`)
+        _ = try await renderAndSnapshot(
+            NativeCommentComposerSheet(
+                owner: "duongductrong",
+                repo: "Snapzy",
+                number: 829,
+                contextTitle: "feat(i18n): localize Quick Access overlay controls and capture error toasts",
+                mode: .newIssueOrPRComment(isPullRequest: true),
+                initialMarkdown: "",
+                autoFocus: false
+            ),
+            in: window,
+            settleNanoseconds: 400_000_000,
+            snapshotName: "13_comment_composer"
+        )
+
+        // 13. Favorites Picker Sheet (`photo_9_2026-12-01_03-13-41.jpg`)
+        _ = try await renderAndSnapshot(
+            FavoriteRepositoriesPickerSheet(),
+            in: window,
+            settleNanoseconds: 900_000_000,
+            snapshotName: "14_favorites_sheet"
+        )
+
+        // 14. Shortcuts + Suggested Shortcuts Sheet (`photo_5_2026-12-01_03-13-41.jpg`)
+        _ = try await renderAndSnapshot(
+            HomeShortcutsPickerSheet(recentRepos: ["ploglabs/molly-terminal"]),
+            in: window,
+            settleNanoseconds: 400_000_000,
+            snapshotName: "15_shortcuts_sheet"
+        )
+
+        // 15. Create Shortcut Sheet (`photo_7_2026-12-01_03-13-41.jpg`)
+        _ = try await renderAndSnapshot(
+            CreateShortcutSheetView { _ in },
+            in: window,
+            settleNanoseconds: 400_000_000,
+            snapshotName: "16_create_shortcut_sheet"
+        )
+
+        // 16. Repository Actions Suite (`RepoActionsListView`)
+        _ = try await renderAndSnapshot(
+            PushedRouteHarnessView(route: .repoActions(owner: "duongductrong", name: "Snapzy")),
+            in: window,
+            settleNanoseconds: 1_100_000_000,
+            snapshotName: "17_repo_actions"
+        )
+
+        // 17. Pull Request Detail with Failing Checks + Linked Issues (`duongductrong/Snapzy #829`)
+        _ = try await renderAndSnapshot(
+            PushedRouteHarnessView(route: .pullRequestDetail(owner: "duongductrong", repo: "Snapzy", number: 829)),
+            in: window,
+            settleNanoseconds: 1_300_000_000,
+            snapshotName: "18_pr_detail_snapzy_829"
+        )
     }
 }

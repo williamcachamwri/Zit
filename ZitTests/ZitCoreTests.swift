@@ -259,4 +259,213 @@ struct ZitCoreTests {
             #expect(detail.unlockedDateLabel?.hasPrefix("Unlocked ") == true)
         }
     }
+
+    @Test("Pair Extraordinaire detail HTML parser preserves nested user-mention anchors inside spans and fetches live Snything#1 unlock")
+    func pairExtraordinaireNestedHTMLAndLiveUnlockVerification() async throws {
+        let pairHTML = """
+        <div class="d-flex flex-column">
+          <img src="https://github.githubassets.com/assets/pair-extraordinaire-default.png" class="tier-badge" />
+          <div><h3>Pair Extraordinaire</h3></div>
+          <div class="mt-1">@williamcachamwri coauthored commits on merged pull requests.</div>
+          <div class="TimelineItem achievement-history-unlocked-at">
+            <relative-time datetime="2026-05-31T08:12:00Z">2026-05-31</relative-time>
+          </div>
+          <div class="TimelineItem achievement-history-tier">
+            <a class="Link" href="/williamcachamwri/Snything/pull/1">williamcachamwri/Snything#1</a> · <span>Coauthored with <a href="/apps/github-copilot-cli" class="user-mention">@github-copilot-cli</a></span>
+          </div>
+        </div>
+        """
+        let snap = GitHubAchievementsService.parseAchievementDetailHTML(pairHTML, login: "williamcachamwri")
+        #expect(snap.unlockedDateLabel == "Unlocked May 31")
+        #expect(snap.events.count == 1)
+        #expect(snap.events[0].referenceLabel == "williamcachamwri/Snything#1")
+        #expect(snap.events[0].referenceHref == "/williamcachamwri/Snything/pull/1")
+        #expect(snap.events[0].subtitle == "Coauthored with @github-copilot-cli")
+
+        let service = GitHubAchievementsService(session: .shared)
+        if let livePair = await service.fetchAchievementDetail(login: "williamcachamwri", slug: "pair-extraordinaire") {
+            #expect(!livePair.events.isEmpty)
+            #expect(livePair.events.contains { $0.referenceLabel.contains("Snything#1") })
+            #expect(livePair.events.contains { $0.subtitle.contains("Coauthored with") })
+            #expect(!livePair.tierImageURLs.isEmpty)
+        }
+    }
+
+    @Test("RepoForkAvailability disables fork on own repo without orgs, empty repo, disabled forking, and detects existing forks")
+    func repositoryForkAvailabilityLogic() {
+        let baseQipao = GitHubRepository(
+            nodeID: "R_1",
+            databaseID: 1,
+            ownerLogin: "williamcachamwri",
+            ownerAvatarURL: nil,
+            name: "Qipao",
+            description: "macOS IME switcher",
+            stargazerCount: 16,
+            forkCount: 0,
+            watchersCount: 1,
+            openIssuesCount: 0,
+            openPullRequestsCount: 0,
+            primaryLanguage: "Swift",
+            primaryLanguageHex: "#F05138",
+            defaultBranch: "main",
+            isPrivate: false,
+            isFork: false,
+            isArchived: false,
+            parentFullName: nil,
+            homepageURL: nil,
+            licenseName: "MIT",
+            openGraphImageURL: nil,
+            contributorsCount: 1,
+            updatedAt: .now,
+            viewerHasStarred: true,
+            forkingAllowed: true,
+            isEmptyRepo: false,
+            viewerSubscription: "SUBSCRIBED"
+        )
+
+        // 1. Own repo + 0 organizations -> Fork button MUST be disabled (`williamcachamwri/Qipao`)
+        let ownZeroOrgs = baseQipao.forkAvailability(
+            viewerLogin: "williamcachamwri",
+            viewerOrganizationsCount: 0,
+            viewerOwnedRepoNamesLowercased: ["qipao"]
+        )
+        #expect(ownZeroOrgs == .disabledOwnRepository)
+        #expect(!ownZeroOrgs.isButtonEnabled)
+
+        // 2. Own repo + >= 1 organization -> Can fork into org
+        let ownWithOrgs = baseQipao.forkAvailability(
+            viewerLogin: "williamcachamwri",
+            viewerOrganizationsCount: 2,
+            viewerOwnedRepoNamesLowercased: ["qipao"]
+        )
+        #expect(ownWithOrgs == .canCreateFork)
+        #expect(ownWithOrgs.isButtonEnabled)
+
+        // 3. Unauthenticated viewer -> Disabled
+        let unauth = baseQipao.forkAvailability(viewerLogin: "", viewerOrganizationsCount: 0)
+        #expect(unauth == .disabledUnauthenticated)
+        #expect(!unauth.isButtonEnabled)
+
+        // 4. Third-party repo where viewer already owns a fork -> `.existingFork`
+        let snapzy = GitHubRepository(
+            nodeID: "R_2",
+            databaseID: 2,
+            ownerLogin: "duongductrong",
+            ownerAvatarURL: nil,
+            name: "Snapzy",
+            description: nil,
+            stargazerCount: 120,
+            forkCount: 10,
+            watchersCount: 5,
+            openIssuesCount: 3,
+            openPullRequestsCount: 2,
+            primaryLanguage: "Swift",
+            primaryLanguageHex: nil,
+            defaultBranch: "main",
+            isPrivate: false,
+            isFork: false,
+            isArchived: false,
+            parentFullName: nil,
+            homepageURL: nil,
+            licenseName: nil,
+            openGraphImageURL: nil,
+            contributorsCount: 2,
+            updatedAt: .now,
+            viewerHasStarred: false,
+            forkingAllowed: true,
+            isEmptyRepo: false,
+            viewerExistingForkFullName: "williamcachamwri/Snapzy",
+            viewerSubscription: "UNSUBSCRIBED"
+        )
+        let existingForkState = snapzy.forkAvailability(viewerLogin: "williamcachamwri", viewerOrganizationsCount: 0)
+        #expect(existingForkState == .existingFork(fullName: "williamcachamwri/Snapzy", canForkToOrganization: false))
+        #expect(existingForkState.isButtonEnabled)
+
+        // 5. Forking disallowed or empty repo -> Disabled
+        var disallowed = snapzy
+        disallowed.forkingAllowed = false
+        #expect(!disallowed.forkAvailability(viewerLogin: "williamcachamwri").isButtonEnabled)
+
+        var emptyRepo = snapzy
+        emptyRepo.viewerExistingForkFullName = nil
+        emptyRepo.isEmptyRepo = true
+        #expect(emptyRepo.forkAvailability(viewerLogin: "williamcachamwri") == .disabledEmptyRepository)
+    }
+
+    @Test("PR statusCheckRollup mapping and REST fallback never fabricate green passing checks on failing or unknown PRs")
+    func prCheckRollupAccuracyNoFakeGreen() {
+        #expect(GitHubAPIClient.mapRollupState("SUCCESS") == .passing)
+        #expect(GitHubAPIClient.mapRollupState("FAILURE") == .failing)
+        #expect(GitHubAPIClient.mapRollupState("ERROR") == .failing)
+        #expect(GitHubAPIClient.mapRollupState("TIMED_OUT") == .failing)
+        #expect(GitHubAPIClient.mapRollupState("PENDING") == .pending)
+        #expect(GitHubAPIClient.mapRollupState("EXPECTED") == .pending)
+        #expect(GitHubAPIClient.mapRollupState(nil) == nil)
+        #expect(GitHubAPIClient.mapRollupState("") == nil)
+
+        // REST search fallback lacks check-rollup info and MUST return `checksState == nil` (never `.passing`!)
+        let restDict: [String: Any] = [
+            "id": 999,
+            "number": 829,
+            "title": "feat: localize Quick Access overlay controls",
+            "state": "open",
+            "repository_url": "https://api.github.com/repos/duongductrong/Snapzy",
+            "user": ["login": "williamcachamwri"],
+        ]
+        let parsed = GitHubAPIClient.parseSearchPRItem(restDict)
+        #expect(parsed != nil)
+        #expect(parsed?.checksState == nil)
+    }
+
+    @Test("Workflow dispatch YAML parser extracts typed inputs and options, and Inbox CheckSuite summary formats branch failure")
+    func workflowDispatchYAMLAndInboxSummary() {
+        let yaml = """
+        name: Release Build
+        on:
+          push:
+            branches: [main]
+          workflow_dispatch:
+            inputs:
+              environment:
+                description: 'Target deployment environment'
+                required: true
+                default: 'staging'
+                type: choice
+                options:
+                  - staging
+                  - production
+              dry_run:
+                description: 'Run without publishing'
+                type: boolean
+                default: true
+        jobs:
+          build:
+            runs-on: macos-latest
+        """
+        let parsed = GitHubAPIClient.parseWorkflowDispatchYAML(yaml)
+        #expect(parsed.hasDispatch)
+        #expect(parsed.inputs.count == 2)
+        #expect(parsed.inputs[0].id == "environment")
+        #expect(parsed.inputs[0].kind == .choice)
+        #expect(parsed.inputs[0].required)
+        #expect(parsed.inputs[0].options == ["staging", "production"])
+        #expect(parsed.inputs[1].id == "dry_run")
+        #expect(parsed.inputs[1].kind == .boolean)
+
+        let noDispatch = "name: CI\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+        #expect(!GitHubAPIClient.parseWorkflowDispatchYAML(noDispatch).hasDispatch)
+
+        #expect(
+            GitHubNotificationThread.inferCheckSuiteSummary(from: "CI workflow run failed for main branch")
+                == "The run for main has failed."
+        )
+        #expect(
+            GitHubNotificationThread.inferCheckSuiteSummary(from: "Release workflow run failed for v0.2.2 branch")
+                == "The run for v0.2.2 has failed."
+        )
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(RelativeTimeFormatter.spelledOutAgoString(from: now.addingTimeInterval(-15 * 3600), now: now) == "15 hours ago")
+        #expect(RelativeTimeFormatter.durationString(seconds: 84) == "1m 24s")
+    }
 }
