@@ -95,8 +95,17 @@ struct IssuePRStatePill: View {
 struct BranchRefPill: View {
     let refText: String
 
+    /// Deduplicates accidental `owner:owner:branch` into `owner:branch` (`Ảnh 2` vs `Ảnh 3`).
+    static func normalizedRefText(_ raw: String) -> String {
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        if parts.count >= 3, parts[0].caseInsensitiveCompare(parts[1]) == .orderedSame {
+            return ([parts[0]] + parts.dropFirst(2)).joined(separator: ":")
+        }
+        return raw
+    }
+
     var body: some View {
-        Text(refText)
+        Text(Self.normalizedRefText(refText))
             .font(ZitTypography.mono(13, weight: .medium))
             .foregroundStyle(Color(red: 0.345, green: 0.651, blue: 1.0))
             .lineLimit(1)
@@ -223,6 +232,7 @@ struct IssueLabelPill: View {
 
 struct AuthorAssociationPill: View {
     let association: String
+    var isAuthor: Bool = false
 
     private var formatted: String? {
         switch association.uppercased() {
@@ -235,16 +245,28 @@ struct AuthorAssociationPill: View {
         }
     }
 
+    private func badgeCapsule(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(PrimerPalette.fgMuted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(PrimerPalette.canvasCard.opacity(0.55), in: .capsule)
+            .overlay(
+                Capsule().strokeBorder(PrimerPalette.hairline, lineWidth: 0.9)
+            )
+    }
+
     var body: some View {
-        if let formatted {
-            Text(formatted)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(PrimerPalette.fgMuted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .overlay(
-                    Capsule().strokeBorder(PrimerPalette.hairline, lineWidth: 1)
-                )
+        if isAuthor || formatted != nil {
+            HStack(spacing: 6) {
+                if isAuthor {
+                    badgeCapsule("Author")
+                }
+                if let formatted {
+                    badgeCapsule(formatted)
+                }
+            }
         }
     }
 }

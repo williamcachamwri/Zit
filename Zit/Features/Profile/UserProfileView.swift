@@ -31,33 +31,46 @@ struct UserProfileView: View {
                     .padding(.top, 90)
                     .frame(maxWidth: .infinity)
             } else if let p = profile {
-                VStack(alignment: .leading, spacing: 20) {
-                    headerIdentitySection(p)
+                VStack(alignment: .leading, spacing: 0) {
+                    // Upper elevated profile surface (`#0F141B`) + `UserProfileBadgesCell.blurView` ambient bloom!
+                    VStack(alignment: .leading, spacing: 18) {
+                        headerIdentitySection(p)
 
-                    if isActiveViewer {
-                        statusPillSection(p)
-                    } else {
-                        nonViewerActionsAndStatusSection(p)
+                        if isActiveViewer {
+                            statusPillSection(p)
+                        } else if let st = p.status, st.hasContent {
+                            nonViewerStatusPillSection(st)
+                        }
+
+                        metadataAndBadgesSection(p)
+
+                        if !isActiveViewer && sessionStore.isAuthenticated {
+                            nonViewerFollowButton(p)
+                        }
                     }
-
-                    metadataAndBadgesSection(p)
+                    .padding(.top, 12)
+                    .padding(.bottom, 18)
+                    .background {
+                        profileHeaderAmbientBloom(p)
+                    }
 
                     Divider().background(PrimerPalette.hairline)
 
                     statsRowsSection(p)
+                        .background(PrimerPalette.canvasElevated)
+
+                    Divider().background(PrimerPalette.hairline)
 
                     if !p.pinnedRepositories.isEmpty {
-                        Divider().background(PrimerPalette.hairline)
                         pinnedCarouselSection(p)
-                    }
-
-                    if !p.contributionWeeks.isEmpty {
-                        Divider().background(PrimerPalette.hairline)
-                        contributionHeatmapSection(p)
+                            .padding(.top, 20)
+                            .padding(.bottom, 18)
+                            .background(PrimerPalette.bgDefault)
                     }
 
                     if let readmeHTML = p.profileReadmeHTML, !readmeHTML.isEmpty {
                         Divider().background(PrimerPalette.hairline)
+
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 OcticonView(name: "book", size: 15)
@@ -76,8 +89,11 @@ struct UserProfileView: View {
                                 onOpenRoute: { route in navigationPath.append(route) }
                             )
                         }
+                        .padding(.vertical, 14)
+                        .background(PrimerPalette.canvasElevated)
                     } else if let readme = p.profileReadmeMarkdown, !readme.isEmpty {
                         Divider().background(PrimerPalette.hairline)
+
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 6) {
                                 OcticonView(name: "book", size: 15)
@@ -91,16 +107,24 @@ struct UserProfileView: View {
                                 .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                         .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .background(PrimerPalette.bgDefault)
                     }
                 }
-                .padding(.top, 8)
                 .padding(.bottom, 100)
             } else if let errorMessage {
                 ContentUnavailableView("Unable to Load Profile", systemImage: "wifi.exclamationmark", description: Text(errorMessage))
                     .padding(.top, 60)
             }
         }
-        .background(PrimerPalette.canvasPrimary)
+        .background {
+            VStack(spacing: 0) {
+                PrimerPalette.canvasElevated
+                    .frame(height: 360)
+                PrimerPalette.bgDefault
+            }
+            .ignoresSafeArea()
+        }
         .navigationBarBackButtonHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -126,15 +150,41 @@ struct UserProfileView: View {
                             .font(.system(size: 15.5, weight: .semibold))
                     }
                     .accessibilityLabel("Settings and Security")
-                }
 
-                if let shareURL = URL(string: "https://github.com/\(login)") {
-                    ShareLink(item: shareURL) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 15.5, weight: .semibold))
+                    if let shareURL = URL(string: "https://github.com/\(login)") {
+                        ShareLink(item: shareURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 15.5, weight: .semibold))
+                        }
+                        .accessibilityLabel("Share Profile")
                     }
-                    .accessibilityLabel("Share Profile")
+                } else {
+                    Menu {
+                        if let shareURL = URL(string: "https://github.com/\(login)") {
+                            ShareLink(item: shareURL) {
+                                Label("Share Profile", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        Button {
+                            UIPasteboard.general.string = "https://github.com/\(login)"
+                            HapticFeedback.selection()
+                        } label: {
+                            Label("Copy Link", systemImage: "link")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .accessibilityLabel("Profile Options")
                 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .zitDeepLinkOpenAchievementSlug)) { note in
+            guard let slug = note.object as? String, let p = profile else { return }
+            if let idx = p.achievements.firstIndex(where: { $0.slug.caseInsensitiveCompare(slug) == .orderedSame }) {
+                activeAchievementSelection = AchievementModalPresentation(initialIndex: idx)
+            } else if !p.achievements.isEmpty {
+                activeAchievementSelection = AchievementModalPresentation(initialIndex: 0)
             }
         }
         .refreshable {
@@ -248,70 +298,113 @@ struct UserProfileView: View {
         .padding(.horizontal, 16)
     }
 
-    private func nonViewerActionsAndStatusSection(_ p: GitHubUserProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let st = p.status, st.hasContent {
-                HStack(spacing: 8) {
-                    if let em = st.displayEmoji { Text(em) }
-                    if let msg = st.message, !msg.isEmpty {
-                        Text(msg)
-                            .font(.system(size: 14.5))
-                            .foregroundStyle(PrimerPalette.fgDefault)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-
-            if sessionStore.isAuthenticated {
-                Button {
-                    Task {
-                        isTogglingFollow = true
-                        if let next = try? await GitHubAPIClient.shared.toggleFollowUser(login: p.login, currentlyFollowing: p.viewerIsFollowing) {
-                            HapticFeedback.commit()
-                            profile?.viewerIsFollowing = next
-                            profile?.followersCount += next ? 1 : -1
-                        }
-                        isTogglingFollow = false
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        OcticonView(name: p.viewerIsFollowing ? "check" : "person-add", size: 14)
-                        Text(p.viewerIsFollowing ? "Following" : "Follow")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
+    private func nonViewerStatusPillSection(_ st: GitHubUserStatus) -> some View {
+        HStack(spacing: 10) {
+            if let em = st.displayEmoji {
+                Text(em)
+                    .font(.system(size: 15.5))
                     .foregroundStyle(PrimerPalette.fgDefault)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.8))
-                }
-                .buttonStyle(TactilePressStyle())
-                .disabled(isTogglingFollow)
             }
+            if let msg = st.message, !msg.isEmpty {
+                Text(msg)
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+            }
+            Spacer()
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            Color(red: 0.157, green: 0.180, blue: 0.224),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .padding(.horizontal, 16)
+    }
+
+    private func nonViewerFollowButton(_ p: GitHubUserProfile) -> some View {
+        Button {
+            Task {
+                isTogglingFollow = true
+                if let next = try? await GitHubAPIClient.shared.toggleFollowUser(login: p.login, currentlyFollowing: p.viewerIsFollowing) {
+                    HapticFeedback.commit()
+                    profile?.viewerIsFollowing = next
+                    profile?.followersCount += next ? 1 : -1
+                }
+                isTogglingFollow = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if p.viewerIsFollowing {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(PrimerPalette.fgOpen)
+                    Text("Following")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                    Text("Follow")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(
+                p.viewerIsFollowing
+                    ? Color(red: 0.216, green: 0.239, blue: 0.286)
+                    : PrimerPalette.canvasCard,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+        }
+        .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+        .disabled(isTogglingFollow)
         .padding(.horizontal, 16)
     }
 
     private func metadataAndBadgesSection(_ p: GitHubUserProfile) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
+        let hasBadgeFlow = p.company != nil || p.location != nil || p.email != nil || p.websiteURL != nil || !p.socialAccounts.isEmpty
+
+        return VStack(alignment: .leading, spacing: 12) {
             if let bio = p.bio, !bio.isEmpty {
                 Text(bio)
                     .font(.system(size: 15.5))
                     .foregroundStyle(PrimerPalette.fgDefault)
             }
 
-            if p.location != nil || p.websiteURL != nil {
-                HStack(spacing: 14) {
+            if hasBadgeFlow {
+                FlowLabelLayout(spacing: 12) {
+                    if let company = p.company {
+                        HStack(spacing: 7) {
+                            OcticonView(name: "organization", size: 16)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                            Text(company)
+                                .font(.system(size: 15.5))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                    }
+
                     if let location = p.location {
                         HStack(spacing: 6) {
-                            OcticonView(name: "location", size: 15)
+                            OcticonView(name: "location", size: 16)
                                 .foregroundStyle(PrimerPalette.fgMuted)
                             Text(location)
-                                .font(.system(size: 15))
+                                .font(.system(size: 15.5))
                                 .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                    }
+
+                    if let email = p.email, let mailURL = URL(string: "mailto:\(email)") {
+                        Link(destination: mailURL) {
+                            HStack(spacing: 6) {
+                                OcticonView(name: "mail", size: 16)
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                Text(email)
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                            }
                         }
                     }
 
@@ -323,11 +416,26 @@ struct UserProfileView: View {
                             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                         if let linkURL = URL(string: normalized) {
                             Link(destination: linkURL) {
-                                HStack(spacing: 6) {
-                                    OcticonView(name: "link", size: 15)
+                                HStack(spacing: 7) {
+                                    OcticonView(name: "link", size: 16)
                                         .foregroundStyle(PrimerPalette.fgMuted)
                                     Text(cleanDisplay)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: 15.5, weight: .semibold))
+                                        .foregroundStyle(PrimerPalette.fgDefault)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+
+                    ForEach(p.socialAccounts) { social in
+                        if let sURL = URL(string: social.url) {
+                            Link(destination: sURL) {
+                                HStack(spacing: 7) {
+                                    NativeBrandIcon(name: social.provider.lowercased(), size: 16)
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                    Text(social.displayName)
+                                        .font(.system(size: 15.5, weight: .semibold))
                                         .foregroundStyle(PrimerPalette.fgDefault)
                                         .lineLimit(1)
                                 }
@@ -337,52 +445,14 @@ struct UserProfileView: View {
                 }
             }
 
-            if let localTime = p.currentLocalTimeText {
-                HStack(spacing: 6) {
-                    OcticonView(name: "clock", size: 15)
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                    Text(localTime)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                }
-            }
-
-            if let company = p.company {
+            // Profile Highlights (`Developer Program Member`, `GitHub Star`, `STAFF`, etc. — `Image 1` exact match!)
+            let visibleHighlights = p.highlights.filter { $0 != .arcticCodeVault && $0 != .mars2020 }
+            ForEach(visibleHighlights, id: \.rawValue) { hl in
                 HStack(spacing: 7) {
-                    OcticonView(name: "organization", size: 15)
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                    Text(company)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                }
-            }
-
-            if !p.socialAccounts.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(p.socialAccounts) { social in
-                            if let sURL = URL(string: social.url) {
-                                Link(destination: sURL) {
-                                    HStack(spacing: 5) {
-                                        NativeBrandIcon(name: social.provider.lowercased(), size: 14)
-                                            .foregroundStyle(PrimerPalette.fgMuted)
-                                        Text(social.displayName)
-                                            .font(.system(size: 13.5, weight: .medium))
-                                            .foregroundStyle(PrimerPalette.fgDefault)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            ForEach(p.highlights, id: \.rawValue) { highlight in
-                HStack(spacing: 8) {
-                    OcticonView(name: highlight.octicon, size: 16)
-                        .foregroundStyle(highlight.tint)
-                    Text(highlight.title)
-                        .font(.system(size: 15))
+                    OcticonView(name: hl.octicon, size: 16)
+                        .foregroundStyle(hl.tint)
+                    Text(hl.title)
+                        .font(.system(size: 15.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
             }
@@ -424,7 +494,7 @@ struct UserProfileView: View {
                 .buttonStyle(.plain)
             }
 
-            // Overlapping Native Achievement Badges Pile -> Opens 100% IPA Achievement Modal (`photo_2_2026-12-01_01-37-59.jpg`)!
+            // Overlapping Native Achievement Badges Pile -> Opens 100% IPA Achievement Modal (`Ảnh 9` & `photo_2`)!
             if !p.achievements.isEmpty {
                 AchievementPileView(
                     achievements: p.achievements,
@@ -439,6 +509,64 @@ struct UserProfileView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    /// Replicates `_TtC6GitHub21UserProfileBadgesCell.blurView` ambient multi-color bloom (`#211E20` / `#1B2231` over `#0F141B`).
+    @ViewBuilder
+    private func profileHeaderAmbientBloom(_ p: GitHubUserProfile) -> some View {
+        ZStack {
+            PrimerPalette.canvasElevated
+
+            if !p.achievements.isEmpty {
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let h = geo.size.height
+                    let c0 = p.achievements.first?.paletteGradient.first ?? Color(red: 0.22, green: 0.52, blue: 0.96)
+                    let c1 = p.achievements.dropFirst().first?.paletteGradient.first ?? Color(red: 0.88, green: 0.42, blue: 0.62)
+                    let c2 = p.achievements.last?.paletteGradient.first ?? Color(red: 0.35, green: 0.28, blue: 0.88)
+
+                    ZStack {
+                        Ellipse()
+                            .fill(
+                                EllipticalGradient(
+                                    colors: [c1.opacity(0.22), c1.opacity(0.08), .clear],
+                                    center: .center,
+                                    startRadiusFraction: 0,
+                                    endRadiusFraction: 0.5
+                                )
+                            )
+                            .frame(width: w * 0.85, height: 190)
+                            .position(x: w * 0.36, y: h - 54)
+
+                        Ellipse()
+                            .fill(
+                                EllipticalGradient(
+                                    colors: [c0.opacity(0.24), c0.opacity(0.09), .clear],
+                                    center: .center,
+                                    startRadiusFraction: 0,
+                                    endRadiusFraction: 0.5
+                                )
+                            )
+                            .frame(width: w * 0.88, height: 210)
+                            .position(x: w * 0.78, y: h - 62)
+
+                        Ellipse()
+                            .fill(
+                                EllipticalGradient(
+                                    colors: [c2.opacity(0.18), c2.opacity(0.06), .clear],
+                                    center: .center,
+                                    startRadiusFraction: 0,
+                                    endRadiusFraction: 0.5
+                                )
+                            )
+                            .frame(width: w * 0.72, height: 170)
+                            .position(x: w * 0.56, y: h - 38)
+                    }
+                    .blur(radius: 28)
+                }
+                .clipped()
+            }
+        }
     }
 
     private func statsRowsSection(_ p: GitHubUserProfile) -> some View {
@@ -525,9 +653,9 @@ struct UserProfileView: View {
                                     .lineLimit(1)
 
                                 Text(repo.description ?? "No description provided.")
-                                    .font(.system(size: 14.5))
-                                    .foregroundStyle(PrimerPalette.fgDefault.opacity(0.88))
-                                    .lineLimit(2)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(PrimerPalette.fgDefault.opacity(0.92))
+                                    .lineLimit(3)
                                     .multilineTextAlignment(.leading)
 
                                 Spacer(minLength: 4)
@@ -555,10 +683,10 @@ struct UserProfileView: View {
                                 }
                             }
                             .padding(16)
-                            .frame(width: 300, height: 162, alignment: .topLeading)
-                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .frame(width: 308, height: 184, alignment: .topLeading)
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(PrimerPalette.hairline, lineWidth: 0.8)
                             )
                         }
@@ -570,113 +698,6 @@ struct UserProfileView: View {
         }
     }
 
-    /// Full 52–53 week Contribution Graph rendered in a single `Canvas` pass that fits 100% across
-    /// the card width WITHOUT forcing horizontal scrolling!
-    private func contributionHeatmapSection(_ p: GitHubUserProfile) -> some View {
-        let total = p.totalContributionsCount > 0
-            ? p.totalContributionsCount
-            : p.contributionWeeks.flatMap(\.days).reduce(0) { $0 + $1.count }
-        let monthLabels = Self.computeMonthHeaderPositions(weeks: p.contributionWeeks)
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                OcticonView(name: "graph", size: 15)
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                Text("Contributions")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                Spacer()
-                if total > 0 {
-                    Text("\(total.formatted()) in last year")
-                        .font(.system(size: 13))
-                        .foregroundStyle(PrimerPalette.fgSubtle)
-                }
-            }
-            .padding(.horizontal, 16)
-
-            VStack(alignment: .leading, spacing: 8) {
-                GeometryReader { geo in
-                    let weeksCount = max(p.contributionWeeks.count, 1)
-                    let availableWidth = geo.size.width
-                    let gap: CGFloat = weeksCount > 40 ? 1.5 : 2.0
-                    let cell = max(3.5, (availableWidth - CGFloat(weeksCount - 1) * gap) / CGFloat(weeksCount))
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        ZStack(alignment: .topLeading) {
-                            ForEach(monthLabels, id: \.weekIndex) { m in
-                                Text(m.label)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
-                                    .offset(x: CGFloat(m.weekIndex) * (cell + gap))
-                            }
-                        }
-                        .frame(height: 13)
-
-                        Canvas { context, _ in
-                            for (wIdx, week) in p.contributionWeeks.enumerated() {
-                                let x = CGFloat(wIdx) * (cell + gap)
-                                for (dIdx, day) in week.days.prefix(7).enumerated() {
-                                    let y = CGFloat(dIdx) * (cell + gap)
-                                    let rect = CGRect(x: x, y: y, width: cell, height: cell)
-                                    let path = Path(roundedRect: rect, cornerRadius: max(1.0, cell * 0.22))
-                                    context.fill(path, with: .color(contributionColor(for: day.level)))
-                                }
-                            }
-                        }
-                        .frame(height: cell * 7 + gap * 6)
-                    }
-                }
-                .frame(height: 68)
-
-                HStack(spacing: 4) {
-                    Spacer()
-                    Text("Less")
-                        .font(.system(size: 10))
-                        .foregroundStyle(PrimerPalette.fgSubtle)
-                    ForEach(0..<5, id: \.self) { lvl in
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(contributionColor(for: lvl))
-                            .frame(width: 8, height: 8)
-                    }
-                    Text("More")
-                        .font(.system(size: 10))
-                        .foregroundStyle(PrimerPalette.fgSubtle)
-                }
-            }
-            .padding(14)
-            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private static func computeMonthHeaderPositions(weeks: [ContributionWeek]) -> [(weekIndex: Int, label: String)] {
-        let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        var out: [(Int, String)] = []
-        var lastMonth = -1
-        var lastPlacedWeek = -6
-        for (idx, w) in weeks.enumerated() {
-            guard let firstDate = w.days.first?.date else { continue }
-            let parts = firstDate.split(separator: "-")
-            guard parts.count >= 2, let m = Int(parts[1]), (1...12).contains(m) else { continue }
-            if m != lastMonth && (idx - lastPlacedWeek) >= 4 {
-                out.append((idx, monthNames[m - 1]))
-                lastMonth = m
-                lastPlacedWeek = idx
-            }
-        }
-        return out
-    }
-
-    private func contributionColor(for level: Int) -> Color {
-        switch level {
-        case 1: Color(red: 0.055, green: 0.267, blue: 0.161)
-        case 2: Color(red: 0.000, green: 0.427, blue: 0.196)
-        case 3: Color(red: 0.149, green: 0.651, blue: 0.255)
-        case 4...: Color(red: 0.224, green: 0.827, blue: 0.325)
-        default: PrimerPalette.canvasCard
-        }
-    }
-
     private func loadProfile(force: Bool) async {
         if !force, isActiveViewer, var cached = sessionStore.currentUserProfile, cached.login.caseInsensitiveCompare(login) == .orderedSame {
             if cached.status == nil, let persisted = sessionStore.persistedStatus(for: login), persisted.hasContent {
@@ -684,6 +705,11 @@ struct UserProfileView: View {
             }
             self.profile = cached
             self.isLoading = false
+            // Refresh live in background so `highlights` (`Developer Program Member`), `achievements`, and `pinnedRepositories` are always up to date!
+            await sessionStore.refreshViewerProfile(bypassCache: false)
+            if let fresh = sessionStore.currentUserProfile {
+                self.profile = fresh
+            }
             return
         }
         isLoading = true
@@ -705,10 +731,11 @@ struct UserProfileView: View {
     }
 }
 
-/// 100% IPA-identical Achievement Detail Pager Modal (`photo_2_2026-12-01_01-37-59.jpg`):
-/// Deep ocean / badge-themed atmospheric canvas, top-right circular `✕`, `220x220` white-ringed badge,
-/// bold title, `@user opened pull requests that have been merged.`, live-fetched `Unlocked May 26` +
-/// PR/repo unlock timeline with bottom fade mask, page indicator dots, and bottom `Share` button!
+/// 100% IPA-identical Achievement Detail Pager Modal (`Ảnh 9` `Pair Extraordinaire` & `photo_2` `Pull Shark`):
+/// Solid `tier(number: 1).backgroundColor` canvas (`#1D6F0B` / `#0F396F`), Liquid Glass circular `✕`,
+/// `288pt` native Tier-1 PNG (`267pt` outer built-in white ring, `10.5pt` ring thickness, zero double-ring!),
+/// `25pt` bold title, `@user ...` description, vertically centered dot timeline (`isLastView` stops cleanly),
+/// page indicator dots, and `.white.opacity(0.24)` `Share` button!
 struct AchievementDetailModalPagerView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -747,13 +774,9 @@ struct AchievementDetailModalPagerView: View {
 
     private var modalContent: some View {
         ZStack {
-            LinearGradient(
-                colors: currentAchievement.modalBackdropGradient,
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.25), value: selectedIndex)
+            currentAchievement.modalSolidBackground
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.25), value: selectedIndex)
 
             VStack(spacing: 0) {
                 HStack {
@@ -763,17 +786,16 @@ struct AchievementDetailModalPagerView: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 16.5, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 42, height: 42)
-                            .background(.white.opacity(0.14), in: .circle)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.8))
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.interactive(), in: .circle)
                     }
-                    .buttonStyle(TactilePressStyle())
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Close Achievement")
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
 
                 TabView(selection: $selectedIndex) {
                     ForEach(Array(achievements.enumerated()), id: \.element.id) { idx, ach in
@@ -784,14 +806,14 @@ struct AchievementDetailModalPagerView: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
 
                 if achievements.count > 1 {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 9) {
                         ForEach(0..<achievements.count, id: \.self) { idx in
                             Circle()
-                                .fill(idx == selectedIndex ? Color.white : Color.white.opacity(0.32))
-                                .frame(width: 7, height: 7)
+                                .fill(idx == selectedIndex ? Color.white : Color.white.opacity(0.30))
+                                .frame(width: 7.5, height: 7.5)
                         }
                     }
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 20)
                 }
 
                 if let shareURL = currentAchievement.unlockedURL ?? URL(string: "https://github.com/\(login)?tab=achievements") {
@@ -800,15 +822,11 @@ struct AchievementDetailModalPagerView: View {
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
-                            )
+                            .padding(.vertical, 14)
+                            .background(.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 18)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
                 }
             }
         }
@@ -826,50 +844,44 @@ struct AchievementDetailModalPagerView: View {
     private func achievementPage(_ ach: GitHubAchievement) -> some View {
         let detail = detailsBySlug[ach.slug]
         let isLoading = loadingSlugs.contains(ach.slug)
+        let events = detail?.events ?? []
+        let needsBottomFade = events.count > 2
 
         return VStack(spacing: 18) {
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
+            // `288pt` native PNG renders `267pt` outer white ring + `10.5pt` white border + soft native shadow!
             AchievementCircleAvatar(
                 achievement: ach,
-                size: 224,
-                overrideImageURL: detail?.tierImageURLs.last,
+                size: 288,
+                overrideImageURL: detail?.tierImageURLs.first(where: { $0.absoluteString.contains("-default-") }),
                 showTierPill: false
             )
 
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(ach.name)
-                        .font(.system(size: 27, weight: .bold))
-                        .foregroundStyle(.white)
-                    let effectiveTier = max(ach.tierCount, detail?.tierCount ?? 1)
-                    if effectiveTier > 1 {
-                        Text("x\(effectiveTier)")
-                            .font(.system(size: 13, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.white.opacity(0.16), in: .capsule)
-                    }
-                }
+                Text(ach.name)
+                    .font(.system(size: 25, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
 
                 Text(detail?.descriptionText ?? ach.summary)
                     .font(.system(size: 16.5))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .foregroundStyle(.white.opacity(0.76))
                     .multilineTextAlignment(.center)
+                    .lineSpacing(2)
                     .padding(.horizontal, 28)
             }
 
-            // Unlock timeline matching `photo_2_2026-12-01_01-37-59.jpg`
+            // Unlock timeline matching `Ảnh 9` & `photo_2` (`AchievementTimelineUnlockDateView` + `AchievementTimelineItemView` + `isLastView`)
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let unlockedLabel = detail?.unlockedDateLabel {
-                        HStack(spacing: 14) {
+                        HStack(spacing: 18) {
                             ZStack {
                                 Circle()
-                                    .fill(.white.opacity(0.16))
-                                    .frame(width: 34, height: 34)
-                                OcticonView(name: "trophy", size: 16)
+                                    .fill(.white.opacity(0.18))
+                                    .frame(width: 32, height: 32)
+                                OcticonView(name: "trophy", size: 15)
                                     .foregroundStyle(.white)
                             }
                             Text(unlockedLabel)
@@ -877,6 +889,7 @@ struct AchievementDetailModalPagerView: View {
                                 .foregroundStyle(.white)
                             Spacer()
                         }
+                        .padding(.bottom, 2)
                     } else if isLoading {
                         HStack(spacing: 12) {
                             ProgressView()
@@ -888,22 +901,31 @@ struct AchievementDetailModalPagerView: View {
                         .padding(.top, 8)
                     }
 
-                    if let events = detail?.events, !events.isEmpty {
-                        ForEach(events) { ev in
-                            HStack(alignment: .top, spacing: 14) {
-                                VStack(spacing: 0) {
-                                    Rectangle()
-                                        .fill(.white.opacity(0.22))
-                                        .frame(width: 1.5, height: 14)
-                                    Circle()
-                                        .fill(.white)
-                                        .frame(width: 11, height: 11)
-                                    Rectangle()
-                                        .fill(.white.opacity(0.22))
-                                        .frame(width: 1.5)
-                                        .frame(maxHeight: .infinity)
+                    if !events.isEmpty {
+                        ForEach(Array(events.enumerated()), id: \.element.id) { idx, ev in
+                            let isLast = (idx == events.count - 1)
+                            HStack(spacing: 18) {
+                                GeometryReader { railGeo in
+                                    let h = railGeo.size.height
+                                    let midY = h * 0.5
+                                    ZStack {
+                                        Path { path in
+                                            path.move(to: CGPoint(x: 16, y: 0))
+                                            path.addLine(to: CGPoint(x: 16, y: max(0, midY - 8)))
+                                            if !isLast {
+                                                path.move(to: CGPoint(x: 16, y: min(h, midY + 8)))
+                                                path.addLine(to: CGPoint(x: 16, y: h))
+                                            }
+                                        }
+                                        .stroke(Color.white.opacity(0.20), lineWidth: 1.0)
+
+                                        Circle()
+                                            .fill(.white)
+                                            .frame(width: 10.5, height: 10.5)
+                                            .position(x: 16, y: midY)
+                                    }
                                 }
-                                .frame(width: 34)
+                                .frame(width: 32)
 
                                 Button {
                                     if let href = ev.referenceHref, let route = Self.parseHrefToRoute(href) {
@@ -912,16 +934,16 @@ struct AchievementDetailModalPagerView: View {
                                     }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(ev.referenceLabel) ·")
+                                        Text("\(ev.referenceLabel) •")
                                             .font(.system(size: 15.5, weight: .semibold))
                                             .foregroundStyle(.white)
                                             .multilineTextAlignment(.leading)
                                         Text(ev.subtitle)
-                                            .font(.system(size: 14.5))
-                                            .foregroundStyle(.white.opacity(0.72))
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(.white.opacity(0.68))
+                                            .multilineTextAlignment(.leading)
                                     }
-                                    .padding(.top, 8)
-                                    .padding(.bottom, 6)
+                                    .padding(.vertical, 10)
                                 }
                                 .buttonStyle(.plain)
 
@@ -930,21 +952,25 @@ struct AchievementDetailModalPagerView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 36)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 52)
+                .padding(.vertical, 6)
             }
-            .frame(maxHeight: 220)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0.0),
-                        .init(color: .black, location: 0.80),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            .frame(maxHeight: 215)
+            .mask {
+                if needsBottomFade {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: 0.78),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    Rectangle().fill(.black)
+                }
+            }
 
             Spacer(minLength: 4)
         }
@@ -1111,5 +1137,113 @@ struct StatusEditorSheetView: View {
             }
         }
         isSaving = false
+    }
+}
+
+/// 100% `ContributionGraph.framework` geometry (`0x6184`: `gap = height / 34`, `cell = gap * 4` -> `12pt` tile, `3pt` gap)
+/// with `PrimerTokens.PrimerColor.Green` scale, `.defaultScrollAnchor(.trailing)` so recent weeks fill edge-to-edge on load,
+/// smooth full-year horizontal scrolling, and interactive day selection.
+struct NativeContributionGraphCard: View {
+    let weeks: [ContributionWeek]
+    @Binding var selectedDay: ContributionDay?
+
+    private let cellSize: CGFloat = 12.0
+    private let gap: CGFloat = 3.0
+
+    private var monthHeaders: [(weekIndex: Int, label: String)] {
+        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        var out: [(Int, String)] = []
+        var lastMonth = -1
+        var lastPlaced = -4
+        for (idx, w) in weeks.enumerated() {
+            guard let firstDate = w.days.first?.date else { continue }
+            let parts = firstDate.split(separator: "-")
+            guard parts.count >= 2, let m = Int(parts[1]), (1...12).contains(m) else { continue }
+            if m != lastMonth && (idx - lastPlaced) >= 3 {
+                out.append((idx, names[m - 1]))
+                lastMonth = m
+                lastPlaced = idx
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 7) {
+                ZStack(alignment: .topLeading) {
+                    ForEach(monthHeaders, id: \.weekIndex) { item in
+                        Text(item.label)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .offset(x: CGFloat(item.weekIndex) * (cellSize + gap))
+                    }
+                }
+                .frame(height: 15, alignment: .leading)
+
+                HStack(alignment: .top, spacing: gap) {
+                    ForEach(weeks) { week in
+                        VStack(spacing: gap) {
+                            ForEach(week.days.prefix(7)) { day in
+                                let isSelected = selectedDay?.id == day.id
+                                RoundedRectangle(cornerRadius: 2.6, style: .continuous)
+                                    .fill(Self.tileColor(for: day.level))
+                                    .frame(width: cellSize, height: cellSize)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 2.6, style: .continuous)
+                                            .strokeBorder(
+                                                isSelected
+                                                    ? Color.white.opacity(0.95)
+                                                    : Color.white.opacity(day.level == 0 ? 0.045 : 0.0),
+                                                lineWidth: isSelected ? 1.4 : 0.6
+                                            )
+                                    )
+                                    .onTapGesture {
+                                        HapticFeedback.selection()
+                                        if selectedDay?.id == day.id {
+                                            selectedDay = nil
+                                        } else {
+                                            selectedDay = day
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+        }
+        .defaultScrollAnchor(.trailing)
+        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(PrimerPalette.hairline, lineWidth: 0.8)
+        )
+    }
+
+    private static func tileColor(for level: Int) -> Color {
+        switch level {
+        case 1:
+            Color(UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.055, green: 0.267, blue: 0.161, alpha: 1.0) // #0E4429
+                : UIColor(red: 0.608, green: 0.914, blue: 0.659, alpha: 1.0) })
+        case 2:
+            Color(UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.000, green: 0.427, blue: 0.196, alpha: 1.0) // #006D32
+                : UIColor(red: 0.251, green: 0.769, blue: 0.388, alpha: 1.0) })
+        case 3:
+            Color(UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.149, green: 0.651, blue: 0.255, alpha: 1.0) // #26A641
+                : UIColor(red: 0.188, green: 0.631, blue: 0.306, alpha: 1.0) })
+        case 4...:
+            Color(UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.224, green: 0.827, blue: 0.325, alpha: 1.0) // #39D353
+                : UIColor(red: 0.129, green: 0.431, blue: 0.224, alpha: 1.0) })
+        default:
+            Color(UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.086, green: 0.106, blue: 0.133, alpha: 1.0) // #161B22
+                : UIColor(red: 0.922, green: 0.929, blue: 0.941, alpha: 1.0) })
+        }
     }
 }

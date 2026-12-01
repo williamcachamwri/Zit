@@ -69,32 +69,65 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
-    /// Exact official GitHub iOS Achievement Pager modal backgrounds:
-    /// - `Pair Extraordinaire` (`photo_13_2026-12-01_03-13-41.jpg`): rich leaf green `#1C6915` -> `#185D12`
-    /// - `Pull Shark` (`photo_2_2026-12-01_01-37-59.jpg`): deep ocean blue `#022857` -> `#04326B`
-    var modalBackdropGradient: [Color] {
+    /// Exact official GitHub iOS Achievement Pager modal backgrounds (`GraphQLDotcom` `tier(number: 1).backgroundColor`):
+    /// - `Pair Extraordinaire` (`Ảnh 9`): `#1D6F0B` (`rgb(0.114, 0.435, 0.043)`)
+    /// - `Pull Shark` (`photo_2`): `#0F396F` (`rgb(0.059, 0.224, 0.435)`)
+    var modalSolidBackground: Color {
         switch slug.lowercased() {
         case "pair-extraordinaire":
-            [Color(red: 0.110, green: 0.412, blue: 0.082), Color(red: 0.094, green: 0.365, blue: 0.071)]
+            Color(red: 0.114, green: 0.435, blue: 0.043) // #1D6F0B
         case "pull-shark":
-            [Color(red: 0.008, green: 0.157, blue: 0.341), Color(red: 0.016, green: 0.196, blue: 0.420)]
+            Color(red: 0.059, green: 0.224, blue: 0.435) // #0F396F
         case "yolo":
-            [Color(red: 0.176, green: 0.235, blue: 0.482), Color(red: 0.251, green: 0.165, blue: 0.455)]
+            Color(red: 0.353, green: 0.102, blue: 0.361) // #5A1A5C
         case "starstruck":
-            [Color(red: 0.376, green: 0.212, blue: 0.055), Color(red: 0.282, green: 0.157, blue: 0.043)]
+            Color(red: 0.420, green: 0.212, blue: 0.039) // #6B360A
         case "quickdraw":
-            [Color(red: 0.365, green: 0.204, blue: 0.090), Color(red: 0.267, green: 0.145, blue: 0.067)]
+            Color(red: 0.431, green: 0.196, blue: 0.047) // #6E320C
         case "galaxy-brain":
-            [Color(red: 0.180, green: 0.094, blue: 0.365), Color(red: 0.267, green: 0.114, blue: 0.396)]
+            Color(red: 0.180, green: 0.094, blue: 0.365) // #2E185D
         case "public-sponsor":
-            [Color(red: 0.345, green: 0.090, blue: 0.255), Color(red: 0.235, green: 0.075, blue: 0.310)]
+            Color(red: 0.345, green: 0.090, blue: 0.255) // #581741
         case "arctic-code-vault-contributor":
-            [Color(red: 0.035, green: 0.176, blue: 0.310), Color(red: 0.055, green: 0.243, blue: 0.396)]
+            Color(red: 0.051, green: 0.204, blue: 0.361) // #0D345C
         case "mars-2020-contributor":
-            [Color(red: 0.310, green: 0.110, blue: 0.086), Color(red: 0.204, green: 0.078, blue: 0.086)]
+            Color(red: 0.349, green: 0.114, blue: 0.086) // #591D16
+        case "heart-on-your-sleeve":
+            Color(red: 0.388, green: 0.090, blue: 0.161) // #631729
+        case "open-sourcerer":
+            Color(red: 0.161, green: 0.106, blue: 0.361) // #291B5C
         default:
-            [Color(red: 0.035, green: 0.153, blue: 0.322), Color(red: 0.067, green: 0.196, blue: 0.380)]
+            Color(red: 0.059, green: 0.224, blue: 0.435)
         }
+    }
+
+    var modalBackdropGradient: [Color] {
+        [modalSolidBackground, modalSolidBackground]
+    }
+
+    /// Official `GitHub.app` (`ProfileAchievementFragment`: `tier(number: 1) { badgeImageUrl }`) ALWAYS renders
+    /// Tier-1 (`-default-`) full-color artwork rather than web's silver/bronze/gold monochrome tier variants (`Ảnh 7` & `Ảnh 9`)!
+    nonisolated static func canonicalTier1BadgeURL(for slug: String, scrapedURL: URL?) -> URL? {
+        if let s = scrapedURL?.absoluteString, s.contains("-default-") {
+            return scrapedURL
+        }
+        let knownDefaults: [String: String] = [
+            "pair-extraordinaire": "https://github.githubassets.com/assets/pair-extraordinaire-default-579438a20e01.png",
+            "pull-shark": "https://github.githubassets.com/assets/pull-shark-default-498c279a747d.png",
+            "starstruck": "https://github.githubassets.com/assets/starstruck-default-b6610abad518.png",
+            "quickdraw": "https://github.githubassets.com/assets/quickdraw-default-39c6aec8ff89.png",
+            "yolo": "https://github.githubassets.com/assets/yolo-default-be0bbff04951.png",
+            "galaxy-brain": "https://github.githubassets.com/assets/galaxy-brain-default-847262c21056.png",
+            "public-sponsor": "https://github.githubassets.com/assets/public-sponsor-default-9fa68986b057.png",
+            "arctic-code-vault-contributor": "https://github.githubassets.com/assets/arctic-code-vault-contributor-default-df8d74122a06.png",
+            "mars-2020-contributor": "https://github.githubassets.com/assets/mars-2020-contributor-default-c2ff6f01d031.png",
+            "heart-on-your-sleeve": "https://github.githubassets.com/assets/heart-on-your-sleeve-default-b989a2aa5c18.png",
+            "open-sourcerer": "https://github.githubassets.com/assets/open-sourcerer-default-03c5f9b87928.png",
+        ]
+        if let known = knownDefaults[slug.lowercased()], let url = URL(string: known) {
+            return url
+        }
+        return scrapedURL
     }
 
     var fallbackSymbol: String {
@@ -137,7 +170,7 @@ struct AchievementPileView: View {
             OcticonView(name: "trophy", size: 16)
                 .foregroundStyle(PrimerPalette.fgMuted)
 
-            HStack(spacing: -8) {
+            HStack(spacing: -7) {
                 ForEach(Array(achievements.prefix(6).enumerated()), id: \.element.id) { idx, item in
                     Button {
                         HapticFeedback.tap()
@@ -147,10 +180,11 @@ struct AchievementPileView: View {
                             onTap()
                         }
                     } label: {
-                        AchievementCircleAvatar(achievement: item, size: 32)
+                        AchievementCircleAvatar(achievement: item, size: 35, showTierPill: false)
                     }
                     .buttonStyle(TactilePressStyle())
-                    .zIndex(Double(10 - idx))
+                    // Official `AchievementPileView` stacks left-over-right (`idx 0` on top of `idx 1`!)
+                    .zIndex(Double(20 - idx))
                 }
             }
         }
@@ -162,38 +196,36 @@ struct AchievementPileView: View {
 
 struct AchievementCircleAvatar: View {
     let achievement: GitHubAchievement
-    var size: CGFloat = 32
+    var size: CGFloat = 35
     var overrideImageURL: URL? = nil
     var showTierPill: Bool = true
 
     var body: some View {
-        let targetURL = overrideImageURL ?? achievement.badgeImageURL
+        let targetURL = GitHubAchievement.canonicalTier1BadgeURL(
+            for: achievement.slug,
+            scrapedURL: overrideImageURL ?? achievement.badgeImageURL
+        )
 
         ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let url = targetURL {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .interpolation(.high)
-                                .scaledToFill()
-                        default:
-                            vectorFallback
-                        }
+            // Official GitHub `*-default-*.png` (296x296) ALREADY bakes in the exact white ring + soft outer shadow!
+            // Render the PNG directly at `size x size` without wrapping in a duplicate white `Circle()`!
+            if let url = targetURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .interpolation(.high)
+                            .antialiased(true)
+                            .scaledToFit()
+                            .frame(width: size, height: size)
+                    default:
+                        fallbackRingedBadge
                     }
-                } else {
-                    vectorFallback
                 }
+            } else {
+                fallbackRingedBadge
             }
-            .frame(width: size, height: size)
-            .clipShape(.circle)
-            .overlay(
-                Circle()
-                    .strokeBorder(.white, lineWidth: size >= 160 ? 9 : (size > 48 ? 3.5 : 2))
-            )
-            .shadow(color: .black.opacity(0.28), radius: size >= 160 ? 12 : 3, x: 0, y: size >= 160 ? 6 : 1)
 
             if showTierPill, let tierText = achievement.tierDisplayBadge, size >= 36 && size < 150 {
                 Text(tierText)
@@ -206,6 +238,20 @@ struct AchievementCircleAvatar: View {
                     .offset(x: 3, y: 2)
             }
         }
+    }
+
+    private var fallbackRingedBadge: some View {
+        let ringWidth: CGFloat = size >= 160 ? 10.0 : 1.6
+        let inner = size * 0.926
+        return ZStack {
+            Circle()
+                .fill(.white)
+                .frame(width: inner, height: inner)
+            vectorFallback
+                .frame(width: max(8, inner - ringWidth * 2), height: max(8, inner - ringWidth * 2))
+                .clipShape(.circle)
+        }
+        .frame(width: size, height: size)
     }
 
     private var vectorFallback: some View {
