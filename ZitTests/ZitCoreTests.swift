@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import UIKit
 @testable import Zit
 
 struct ZitCoreTests {
@@ -763,5 +764,458 @@ struct ZitCoreTests {
             parsedSibling?.forkAvailability(viewerLogin: "williamcachamwri", viewerOrganizationsCount: 0)
                 == .existingFork(fullName: "williamcachamwri/Snapzy-custom", canForkToOrganization: false)
         )
+    }
+
+    @MainActor
+    @Test("Home Recent GraphQL derivation, PR Checks donut segments, Reviews summary, MyWork preferences, and Actions phrasing match github.ipa")
+    func homeRecentPRDonutReviewsMyWorkAndActionsParity() {
+        // 1. Home Recent (`Ảnh 6`): `totalCommentsCount` (reviews + comments) & `"You received a review"`
+        let snapzy814Node: [String: Any] = [
+            "__typename": "PullRequest",
+            "number": 814,
+            "title": "feat: add video editor multi-track audio, transitions, snapping, shuttle, and text overlays",
+            "state": "OPEN",
+            "merged": false,
+            "isDraft": false,
+            "createdAt": "2026-11-27T10:00:00Z",
+            "updatedAt": "2026-12-01T14:30:00Z",
+            "totalCommentsCount": 12,
+            "author": ["login": "williamcachamwri"],
+            "repository": [
+                "name": "Snapzy",
+                "owner": ["login": "duongductrong"],
+            ],
+            "reviews": [
+                "nodes": [
+                    [
+                        "state": "CHANGES_REQUESTED",
+                        "submittedAt": "2026-12-01T14:25:00Z",
+                        "author": ["login": "duongductrong"],
+                    ],
+                ],
+            ],
+            "timelineItems": ["nodes": [[String: Any]]()],
+        ]
+        let derived814 = GitHubAPIClient.deriveRecentInteractionItem(
+            fromGraphQLNode: snapzy814Node,
+            viewerLogin: "williamcachamwri"
+        )
+        #expect(derived814 != nil)
+        #expect(derived814?.commentCount == 12)
+        #expect(derived814?.subtitle == "You received a review")
+        #expect(derived814?.kind == .prOpen)
+
+        let snapzy826Node: [String: Any] = [
+            "__typename": "PullRequest",
+            "number": 826,
+            "title": "fix: mark TranslationPromptCompleter closure @MainActor to prevent macOS 15 SIGBUS",
+            "state": "OPEN",
+            "merged": false,
+            "isDraft": false,
+            "createdAt": "2026-11-28T09:00:00Z",
+            "updatedAt": "2026-11-28T09:05:00Z",
+            "totalCommentsCount": 0,
+            "author": ["login": "williamcachamwri"],
+            "repository": [
+                "name": "Snapzy",
+                "owner": ["login": "duongductrong"],
+            ],
+            "reviews": ["nodes": [[String: Any]]()],
+            "timelineItems": ["nodes": [[String: Any]]()],
+        ]
+        let derived826 = GitHubAPIClient.deriveRecentInteractionItem(
+            fromGraphQLNode: snapzy826Node,
+            viewerLogin: "williamcachamwri"
+        )
+        #expect(derived826?.subtitle == "You created")
+        #expect(derived826?.commentCount == 0)
+        #expect(GitHubAPIClient.deriveRecentInteractionItem(fromGraphQLNode: [:], viewerLogin: "williamcachamwri") == nil)
+
+        // 2. Proportional Checks Donut (`Ảnh 4`: 3 passed + 1 failed -> 0.25 failing + 0.75 passing, subtitle "1 failed")
+        let sampleChecks: [GitHubCheckRun] = [
+            GitHubCheckRun(id: "1", name: "Build", workflowName: "CI", status: "completed", conclusion: "success", detailsURL: nil, durationSeconds: 120),
+            GitHubCheckRun(id: "2", name: "Lint", workflowName: "CI", status: "completed", conclusion: "success", detailsURL: nil, durationSeconds: 30),
+            GitHubCheckRun(id: "3", name: "Snapshot", workflowName: "CI", status: "completed", conclusion: "success", detailsURL: nil, durationSeconds: 45),
+            GitHubCheckRun(id: "4", name: "Unit Tests", workflowName: "CI", status: "completed", conclusion: "failure", detailsURL: nil, durationSeconds: 95),
+        ]
+        let segments = ChecksSummaryDonutView.computeSegments(checks: sampleChecks, fallbackRollup: .failing)
+        #expect(segments.count == 2)
+        #expect(segments[0] == .init(fraction: 0.25, kind: .failing))
+        #expect(segments[1] == .init(fraction: 0.75, kind: .passing))
+        #expect(PullRequestDetailView.resolveChecksSubtitle(checks: sampleChecks, rollup: .failing) == "1 failed")
+        #expect(PullRequestDetailView.resolveChecksSubtitle(checks: Array(sampleChecks.prefix(3)), rollup: .passing) == nil)
+
+        // 3. Reviews summary & read-only MergeBox (`Ảnh 4`: `reviewDecision == nil` on unprotected repo, but reviewer requested changes)
+        var prUnprotected = GitHubPullRequestSummary(
+            nodeID: "PR_814",
+            repoOwner: "duongductrong",
+            repoName: "Snapzy",
+            repoOwnerAvatarURL: nil,
+            number: 814,
+            title: "feat: video editor",
+            state: "OPEN",
+            isDraft: false,
+            authorLogin: "williamcachamwri",
+            authorAvatarURL: nil,
+            authorAssociation: "CONTRIBUTOR",
+            bodyMarkdown: "",
+            baseRefName: "master",
+            headRefName: "feat/video",
+            headOwnerLogin: "williamcachamwri",
+            labels: [],
+            commentCount: 12,
+            changedFiles: 73,
+            additions: 42_586,
+            deletions: 4_541,
+            commitsCount: 2,
+            checksState: .failing,
+            reviewDecision: nil,
+            mergeableState: "UNSTABLE",
+            viewerCanMerge: false,
+            createdAt: .now,
+            updatedAt: .now,
+            reactions: []
+        )
+        prUnprotected.viewerHasWriteAccess = false
+        prUnprotected.reviewers = [
+            PullRequestReviewerItem(login: "duongductrong", avatarURL: nil, authorAssociation: "OWNER", state: .changesRequested),
+        ]
+        let revSpec = PullRequestDetailView.resolveReviewsSummary(pr: prUnprotected)
+        #expect(revSpec.kind == .changesRequested)
+        #expect(revSpec.subtitle == nil)
+
+        let mergeBox814 = PullRequestDetailView.resolveMergeBoxStatus(pr: prUnprotected, rollup: .failing, isAuthenticated: true)
+        #expect(mergeBox814.title == "Ready to merge")
+        #expect(mergeBox814.subtitle == "Only those with write access to this repository can merge pull requests")
+
+        // 4. `RelativeTimeFormatter.spelledOutAgoString` (`Ảnh 9` "a day ago") & `WorkflowJobItem.humanSubtitle` (`Ảnh 10` "Successful in 10m 9s")
+        let refNow = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(RelativeTimeFormatter.spelledOutAgoString(from: refNow.addingTimeInterval(-86_400), now: refNow) == "a day ago")
+        #expect(RelativeTimeFormatter.spelledOutAgoString(from: refNow.addingTimeInterval(-3_600), now: refNow) == "an hour ago")
+        #expect(RelativeTimeFormatter.spelledOutAgoString(from: refNow.addingTimeInterval(-3 * 86_400), now: refNow) == "3 days ago")
+
+        let successJob = WorkflowJobItem(
+            id: 101,
+            runID: 25,
+            name: "Swift 6 Tests & Release Build",
+            status: "completed",
+            conclusion: "success",
+            startedAt: nil,
+            completedAt: nil,
+            durationSeconds: 609,
+            runnerName: "macos-15",
+            steps: [],
+            htmlURL: nil
+        )
+        #expect(successJob.humanSubtitle == "Successful in 10m 9s")
+
+        // 5. `MyWorkPreference` defaults contain all 7 items enabled (`Ảnh 3`)
+        #expect(MyWorkPreference.defaultPreferences.count == 7)
+        #expect(MyWorkPreference.defaultPreferences.allSatisfy { $0.isEnabled })
+    }
+
+    @MainActor
+    @Test("Read-only repo permissions, BranchRefPill deduplication, shorthand vs bare URL unfurling, CI step log ##[group] collapsing, custom :dependabot: status, and Tier-1 achievement badges match github.ipa")
+    func repoPermissionsTimelineLogGroupsProfileAndBadgesExactParity() {
+        // 1. Read-only PR author (`viewerPermission == READ` -> `viewerHasWriteAccess == false`, `viewerCanRequestReview == false`,
+        //    even though `viewerCanUpdate == true`!) MUST NEVER show Merge button even when `CHANGES_REQUESTED` or `BLOCKED`.
+        var readOnlyAuthorPR = GitHubPullRequestSummary(
+            nodeID: "PR_814",
+            repoOwner: "duongductrong",
+            repoName: "Snapzy",
+            repoOwnerAvatarURL: nil,
+            number: 814,
+            title: "feat: add video editor multi-track audio",
+            state: "OPEN",
+            isDraft: false,
+            authorLogin: "williamcachamwri",
+            authorAvatarURL: nil,
+            authorAssociation: "CONTRIBUTOR",
+            bodyMarkdown: "Scope 1 of 3 (split per maintainer review on #814):",
+            baseRefName: "duongductrong:master",
+            headRefName: "feat/video-editor",
+            headOwnerLogin: "williamcachamwri",
+            labels: [],
+            commentCount: 14,
+            changedFiles: 73,
+            additions: 43_126,
+            deletions: 4_541,
+            commitsCount: 3,
+            checksState: .passing,
+            reviewDecision: "CHANGES_REQUESTED",
+            mergeableState: "BLOCKED",
+            viewerCanMerge: false,
+            createdAt: .now,
+            updatedAt: .now,
+            reactions: [],
+            viewerCanUpdate: true,
+            viewerHasWriteAccess: false,
+            viewerCanRequestReview: false,
+            viewerCanMergeAsAdmin: false
+        )
+        let readOnlyMergeBox = PullRequestDetailView.resolveMergeBoxStatus(
+            pr: readOnlyAuthorPR,
+            rollup: .passing,
+            isAuthenticated: true
+        )
+        #expect(readOnlyMergeBox.title == "Ready to merge")
+        #expect(readOnlyMergeBox.subtitle == "Only those with write access to this repository can merge pull requests")
+        #expect(readOnlyMergeBox.showMergeButton == false)
+        #expect(readOnlyMergeBox.iconName == "xmark.circle.fill")
+        #expect(readOnlyAuthorPR.viewerCanRequestReview == false)
+
+        // Contrast: Repo maintainer with write access & clean merge state DOES get the green Merge button
+        readOnlyAuthorPR.viewerHasWriteAccess = true
+        readOnlyAuthorPR.reviewDecision = "APPROVED"
+        let maintainerPR = GitHubPullRequestSummary(
+            nodeID: "PR_814_maint",
+            repoOwner: "williamcachamwri",
+            repoName: "Qipao",
+            repoOwnerAvatarURL: nil,
+            number: 12,
+            title: "feat: ime",
+            state: "OPEN",
+            isDraft: false,
+            authorLogin: "williamcachamwri",
+            authorAvatarURL: nil,
+            authorAssociation: "OWNER",
+            bodyMarkdown: "",
+            baseRefName: "main",
+            headRefName: "feat/ime",
+            headOwnerLogin: "williamcachamwri",
+            labels: [],
+            commentCount: 0,
+            changedFiles: 1,
+            additions: 5,
+            deletions: 1,
+            commitsCount: 1,
+            checksState: .passing,
+            reviewDecision: nil,
+            mergeableState: "CLEAN",
+            viewerCanMerge: true,
+            createdAt: .now,
+            updatedAt: .now,
+            reactions: [],
+            viewerCanUpdate: true,
+            viewerHasWriteAccess: true,
+            viewerCanRequestReview: true
+        )
+        let writeMergeBox = PullRequestDetailView.resolveMergeBoxStatus(
+            pr: maintainerPR,
+            rollup: .passing,
+            isAuthenticated: true
+        )
+        #expect(writeMergeBox.showMergeButton == true)
+        #expect(writeMergeBox.title == "Ready to merge")
+        #expect(writeMergeBox.subtitle == nil)
+
+        // 2. BranchRefPill deduplicates `owner:owner:branch` (`duongductrong:duongductrong:master` -> `duongductrong:master`)
+        #expect(BranchRefPill.normalizedRefText("duongductrong:duongductrong:master") == "duongductrong:master")
+        #expect(BranchRefPill.normalizedRefText("duongductrong:master") == "duongductrong:master")
+        #expect(BranchRefPill.normalizedRefText("main") == "main")
+        #expect(BranchRefPill.normalizedRefText("") == "")
+
+        // 3. Custom GitHub status shortcodes (`:dependabot:`) and Social Accounts (`Ảnh 7`)
+        let customStatus = GitHubUserStatus(emoji: ":dependabot:", message: "dev", indicatesLimitedAvailability: false)
+        #expect(customStatus.displayEmoji == ":dependabot:")
+        #expect(GitHubAPIClient.formatSocialDisplayName(provider: "LINKEDIN", rawDisplayName: "in/duongductrong", url: "https://linkedin.com/in/duongductrong") == "in/duongductrong")
+        #expect(GitHubAPIClient.formatSocialDisplayName(provider: "GENERIC", rawDisplayName: nil, url: "https://codepen.io/CodeEN/") == "https://codepen.io/CodeEN/")
+        #expect(GitHubAPIClient.formatSocialDisplayName(provider: "TWITTER", rawDisplayName: "duongductrong_", url: "https://x.com/duongductrong_") == "@duongductrong_")
+
+        // 4. Tier-1 (`-default-`) full-color Achievement badge URLs (`Ảnh 7` & `Ảnh 9`)
+        let silverScraped = URL(string: "https://github.githubassets.com/assets/starstruck-silver-e3c1b5c0.png")
+        let tier1Star = GitHubAchievement.canonicalTier1BadgeURL(for: "starstruck", scrapedURL: silverScraped)
+        #expect(tier1Star?.absoluteString.contains("-default-") == true)
+        let tier1Pair = GitHubAchievement.canonicalTier1BadgeURL(for: "pair-extraordinaire", scrapedURL: nil)
+        #expect(tier1Pair?.absoluteString.contains("pair-extraordinaire-default-") == true)
+
+        // 5. CI Step Log Slicing & Collapsible `##[group]` / `##[endgroup]` (`Ảnh 6` exact line numbers: 1 -> 8..12)
+        let t0 = RelativeTimeFormatter.parseISO8601("2026-12-01T15:03:00.000Z")
+        let t1 = RelativeTimeFormatter.parseISO8601("2026-12-01T15:03:10.000Z")
+        let t2 = RelativeTimeFormatter.parseISO8601("2026-12-01T15:03:13.000Z")
+        let t3 = RelativeTimeFormatter.parseISO8601("2026-12-01T15:03:15.000Z")
+        let allSteps: [WorkflowStepItem] = [
+            WorkflowStepItem(number: 1, name: "Set up job", status: "completed", conclusion: "success", durationSeconds: 2, startedAt: t0, completedAt: t1),
+            WorkflowStepItem(number: 3, name: "Verify localization catalogs", status: "completed", conclusion: "success", durationSeconds: 3, startedAt: t1, completedAt: t2),
+            WorkflowStepItem(number: 8, name: "Complete job", status: "completed", conclusion: "success", durationSeconds: 1, startedAt: t2, completedAt: t3),
+        ]
+        let rawJobLog = """
+        2026-12-01T15:03:00.1000000Z Current runner version: '2.321.0'
+        2026-12-01T15:03:01.0000000Z ##[group]Operating System
+        2026-12-01T15:03:01.1000000Z macOS 15.2
+        2026-12-01T15:03:01.2000000Z ##[endgroup]
+        2026-12-01T15:03:10.1000000Z ##[group]Run set -euo pipefail
+        2026-12-01T15:03:10.1100000Z set -euo pipefail
+        2026-12-01T15:03:10.1200000Z python3 scripts/verify_l10n.py
+        2026-12-01T15:03:10.1300000Z shell: /bin/bash -e {0}
+        2026-12-01T15:03:10.1400000Z env:
+        2026-12-01T15:03:10.1500000Z   DEVELOPER_DIR: /Applications/Xcode.app
+        2026-12-01T15:03:10.1600000Z ##[endgroup]
+        2026-12-01T15:03:11.5000000Z Localization verify passed.
+        2026-12-01T15:03:11.5100000Z   keys=3263
+        2026-12-01T15:03:11.5200000Z   locales=12 [de, en, es, fr, he, ja, ko, pt-BR]
+        2026-12-01T15:03:11.5300000Z   missing=0
+        2026-12-01T15:03:11.5400000Z   extra=0
+        2026-12-01T15:03:14.0000000Z Cleaning up orphan processes
+        """
+        let sliced = WorkflowLogProcessor.extractStepSlice(from: rawJobLog, step: allSteps[1], allSteps: allSteps)
+        #expect(!sliced.contains("Current runner version"))
+        #expect(!sliced.contains("Cleaning up orphan processes"))
+
+        let parsedStepLines = WorkflowLogProcessor.parseAllLines(sliced)
+        let collapsedVisible = parsedStepLines.filter { !$0.isEndGroupDirective && $0.parentGroupID == nil }
+        #expect(collapsedVisible.map { $0.lineNumber } == [1, 8, 9, 10, 11, 12])
+        #expect(collapsedVisible[0].isGroupHeader == true)
+        #expect(collapsedVisible[0].groupTitle == "Run set -euo pipefail")
+        #expect(collapsedVisible[1].content == "Localization verify passed.")
+        #expect(collapsedVisible[5].content == "  extra=0")
+
+        // 6. GraphQL `viewerCanMergeAsAdmin: true` on an unprotected repo where `viewerPermission == "READ"`
+        //    MUST be clamped to `viewerCanMergeAsAdmin == false` so non-admins NEVER see "Merge as administrator"!
+        let gqlPRNode: [String: Any] = [
+            "id": "PR_kwDO814",
+            "number": 814,
+            "title": "feat: add video editor multi-track audio",
+            "state": "OPEN",
+            "isDraft": false,
+            "merged": false,
+            "viewerCanUpdate": true,
+            "viewerCanMergeAsAdmin": true,
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED",
+            "reviewDecision": "CHANGES_REQUESTED",
+            "author": ["login": "williamcachamwri"],
+        ]
+        let readRepoDict: [String: Any] = [
+            "viewerPermission": "READ",
+            "owner": ["login": "duongductrong"],
+        ]
+        let parsedReadGQL = GitHubAPIClient.parseGraphQLPullRequestDetail(
+            gqlPRNode,
+            repoDict: readRepoDict,
+            ownerFallback: "duongductrong",
+            repoFallback: "Snapzy"
+        )
+        #expect(parsedReadGQL?.viewerHasWriteAccess == false)
+        #expect(parsedReadGQL?.viewerCanMergeAsAdmin == false)
+        #expect(parsedReadGQL?.viewerCanMerge == false)
+        #expect(parsedReadGQL?.viewerCanRequestReview == false)
+
+        let adminRepoDict: [String: Any] = [
+            "viewerPermission": "ADMIN",
+            "owner": ["login": "duongductrong"],
+        ]
+        let parsedAdminGQL = GitHubAPIClient.parseGraphQLPullRequestDetail(
+            gqlPRNode,
+            repoDict: adminRepoDict,
+            ownerFallback: "duongductrong",
+            repoFallback: "Snapzy"
+        )
+        #expect(parsedAdminGQL?.viewerHasWriteAccess == true)
+        #expect(parsedAdminGQL?.viewerCanMergeAsAdmin == true)
+
+        // 7. Achievement detail HTML normalizes web-only slogans ("Gitty up!", "You want it? You merge it.")
+        //    and prioritizes `-default-` Tier-1 full-color badge image URLs ahead of `-bronze-`/`-gold-`!
+        let quickdrawHTML = """
+        <div class="d-flex flex-column">
+          <img src="https://github.githubassets.com/assets/quickdraw-bronze-abc.png" class="tier-badge" />
+          <img src="https://github.githubassets.com/assets/quickdraw-default-39c6aec8ff89.png" class="tier-badge" />
+          <div><h3>Quickdraw</h3></div>
+          <div class="mt-1">Gitty up!</div>
+        </div>
+        """
+        let qdSnap = GitHubAchievementsService.parseAchievementDetailHTML(quickdrawHTML, login: "williamcachamwri")
+        #expect(qdSnap.descriptionText == "@williamcachamwri closed an issue or pull request within 5 minutes of opening.")
+        #expect(qdSnap.tierImageURLs.first?.absoluteString.contains("-default-") == true)
+    }
+
+    @Test("Seti file icon mappings, Search syntax qualifier highlighting, Code search parser, AlternateIcon bundle mapping, and Copilot SSE delta extraction")
+    func setiIconsSearchHighlightingAppIconsAndCopilotDeltas() {
+        // 1. Seti UI file & language icons (`media_1796148822391_c231269c.png`)
+        let gitIgnore = ProgrammingLanguageDescriptor.resolve(languageOrPath: ".gitignore")
+        #expect(gitIgnore.iconKind == .git)
+        #expect(gitIgnore.colorHex == "6D8086")
+
+        let contributing = ProgrammingLanguageDescriptor.resolve(languageOrPath: "CONTRIBUTING.md")
+        #expect(contributing.iconKind == .twinKeys)
+        #expect(contributing.colorHex == "E5534B")
+
+        let license = ProgrammingLanguageDescriptor.resolve(languageOrPath: "LICENSE")
+        #expect(license.iconKind == .twinKeys)
+        #expect(license.colorHex == "D4B830")
+
+        let makefile = ProgrammingLanguageDescriptor.resolve(languageOrPath: "Makefile")
+        #expect(makefile.iconKind == .makefile)
+        #expect(makefile.colorHex == "E37933")
+
+        let readme = ProgrammingLanguageDescriptor.resolve(languageOrPath: "README.md")
+        #expect(readme.iconKind == .infoCircle)
+
+        let genericMD = ProgrammingLanguageDescriptor.resolve(languageOrPath: "CHANGELOG.md")
+        #expect(genericMD.iconKind == .markdown)
+
+        let unknownFile = ProgrammingLanguageDescriptor.resolve(languageOrPath: "archive.customext")
+        #expect(unknownFile.iconKind == .plainFile)
+
+        // 2. Search query syntax highlighting (`media_1796148720476_386ae8b1.jpg`)
+        let emptyHighlighted = SearchQuerySyntaxHighlighter.highlight("")
+        #expect(emptyHighlighted.length == 0)
+
+        let query = "org:apple repo:swift path:stdlib"
+        let attr = SearchQuerySyntaxHighlighter.highlight(query)
+        #expect(attr.string == query)
+        let orgColor = attr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+        let repoColor = attr.attribute(.foregroundColor, at: 10, effectiveRange: nil) as? UIColor
+        #expect(orgColor != nil)
+        #expect(repoColor != nil)
+        #expect(orgColor != repoColor)
+
+        // 3. Code search JSON parser
+        let sampleCodeItems: [[String: Any]] = [
+            [
+                "sha": "abc1234",
+                "path": "Sources/Qipao/App.swift",
+                "url": "https://api.github.com/repositories/1/contents/Sources/Qipao/App.swift?ref=develop",
+                "repository": [
+                    "name": "Qipao",
+                    "default_branch": "main",
+                    "owner": ["login": "williamcachamwri", "avatar_url": "https://avatars.githubusercontent.com/u/1"],
+                ],
+                "text_matches": [
+                    ["fragment": "@main\nstruct QipaoApp: App {"],
+                ],
+            ],
+            ["invalid": true],
+        ]
+        let parsedCode = GitHubAPIClient.parseCodeSearchItems(sampleCodeItems)
+        #expect(parsedCode.count == 1)
+        #expect(parsedCode[0].repoFullName == "williamcachamwri/Qipao")
+        #expect(parsedCode[0].branch == "develop")
+        #expect(parsedCode[0].fileName == "App.swift")
+        #expect(parsedCode[0].fragments.first?.contains("QipaoApp") == true)
+
+        // 4. Official AppIcon & 35 Alternate Icons bundle registration
+        #expect(AlternateIconOption.allIcons.first?.slug == "primary-github")
+        #expect(AlternateIconOption.allIcons.first?.displayName == "Default")
+        #expect(AlternateIconOption.allIcons.first?.alternateIconBundleName == nil)
+        #expect(AlternateIconOption.allIcons.dropFirst().allSatisfy { $0.alternateIconBundleName == $0.slug })
+
+        let bundleIcons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any]
+        let altDict = bundleIcons?["CFBundleAlternateIcons"] as? [String: Any]
+        #expect((altDict?.count ?? 0) == 35)
+        #expect(altDict?["holo"] != nil)
+        #expect(altDict?["copilot"] != nil)
+
+        // 5. Copilot SSE stream delta extraction (CAPI threads + OpenAI completions + complete envelope)
+        let capiChunk: [String: Any] = ["type": "content", "body": "Hello from Copilot!"]
+        #expect(CopilotAPIClient.extractStreamDelta(from: capiChunk).delta == "Hello from Copilot!")
+
+        let oaiChunk: [String: Any] = ["choices": [["delta": ["content": "Swift 6"]]]]
+        #expect(CopilotAPIClient.extractStreamDelta(from: oaiChunk).delta == "Swift 6")
+
+        let finalEnvelope: [String: Any] = ["message": ["role": "assistant", "content": "Complete reply"]]
+        let extractedFinal = CopilotAPIClient.extractStreamDelta(from: finalEnvelope)
+        #expect(extractedFinal.delta == nil)
+        #expect(extractedFinal.fullFallback == "Complete reply")
     }
 }
