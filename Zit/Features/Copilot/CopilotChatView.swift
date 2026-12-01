@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 100% IPA-identical Copilot Hub (`photo_12_2026-12-01_01-37-59.jpg` & `photo_13`) +
-/// Pushed Conversation Screen (`photo_14_2026-12-01_01-37-59.jpg`).
+/// 100% IPA-identical Copilot Hub (`photo_12_2026-12-01_01-37-59.jpg`) +
+/// Pushed Conversation Screen (`photo_14_2026-12-01_01-37-59.jpg` & `Copilot.framework` cells).
 struct CopilotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Binding var navigationPath: NavigationPath
@@ -29,12 +29,12 @@ struct CopilotChatView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 120)
             }
-            .background(PrimerPalette.canvasPrimary)
+            .background(PrimerPalette.bgDefault)
             .refreshable {
                 await sessionStore.refreshViewerProfile(bypassCache: true)
             }
 
-            // Floating circular Liquid Glass compose button (`photo_12` & `photo_13`)
+            // Floating circular Liquid Glass compose button (`photo_12`)
             Button {
                 HapticFeedback.tap()
                 startNewConversation()
@@ -114,7 +114,7 @@ struct CopilotChatView: View {
                 HStack(spacing: -10) {
                     ZStack {
                         Circle()
-                            .fill(Color(white: 0.20))
+                            .fill(Color(white: 0.16))
                             .frame(width: 48, height: 48)
                         Image(systemName: "icloud")
                             .font(.system(size: 17, weight: .semibold))
@@ -122,14 +122,14 @@ struct CopilotChatView: View {
                     }
                     ZStack {
                         Circle()
-                            .fill(Color(red: 0.08, green: 0.22, blue: 0.44))
+                            .fill(Color(red: 0.08, green: 0.20, blue: 0.38))
                             .frame(width: 48, height: 48)
                         OcticonView(name: "issue-opened", size: 19)
                             .foregroundStyle(Color(red: 0.35, green: 0.65, blue: 1.0))
                     }
                     ZStack {
                         Circle()
-                            .fill(Color(red: 0.08, green: 0.28, blue: 0.16))
+                            .fill(Color(red: 0.08, green: 0.25, blue: 0.15))
                             .frame(width: 48, height: 48)
                         OcticonView(name: "git-pull-request", size: 19)
                             .foregroundStyle(PrimerPalette.fgOpen)
@@ -161,7 +161,7 @@ struct CopilotChatView: View {
                         .padding(.vertical, 13)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(red: 0.05, green: 0.19, blue: 0.42).opacity(0.65))
+                                .fill(Color(red: 0.05, green: 0.16, blue: 0.34).opacity(0.65))
                         )
                 }
                 .buttonStyle(TactilePressStyle())
@@ -223,7 +223,7 @@ struct CopilotChatView: View {
                                         .fill(PrimerPalette.canvasCard)
                                         .frame(width: 36, height: 36)
                                     OcticonView(name: "copilot", size: 17)
-                                        .foregroundStyle(PrimerPalette.fgAccent)
+                                        .foregroundStyle(PrimerPalette.fgMuted)
                                 }
 
                                 VStack(alignment: .leading, spacing: 3) {
@@ -231,8 +231,8 @@ struct CopilotChatView: View {
                                         .font(.system(size: 16, weight: .semibold))
                                         .foregroundStyle(PrimerPalette.fgDefault)
                                         .lineLimit(1)
-                                    Text(thread.messages.last?.content ?? "Conversation")
-                                        .font(.caption)
+                                    Text(thread.messages.last(where: { !$0.content.isEmpty })?.content ?? "Conversation")
+                                        .font(.system(size: 13.5))
                                         .foregroundStyle(PrimerPalette.fgMuted)
                                         .lineLimit(1)
                                 }
@@ -254,7 +254,7 @@ struct CopilotChatView: View {
                         .buttonStyle(.plain)
 
                         if idx + 1 < sessionStore.copilotThreads.count {
-                            Divider().padding(.leading, 64)
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 64)
                         }
                     }
                 }
@@ -269,20 +269,23 @@ struct CopilotChatView: View {
     }
 }
 
-/// 100% IPA-identical `New conversation` screen (`photo_14_2026-12-01_01-37-59.jpg`):
-/// Circular `<` back button, `New conversation` + `Auto` subtitle, right `•••` menu,
-/// `Copilot uses AI. Check for mistakes.`, horizontal suggestion cards above `Ask Copilot` capsule bar!
+// MARK: - 100% Official `Copilot.framework` `ChatViewController` (`photo_14_2026-12-01_01-37-59.jpg`)
+
 struct CopilotConversationScreen: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("com.zit.copilot.defaultModel") private var defaultModelID: String = "auto"
 
     let threadID: UUID
 
     @State private var selectedModel: CopilotModelOption = CopilotModelOption.catalog[0]
     @State private var messages: [CopilotChatMessage] = []
+    @State private var remoteThreadID: String?
     @State private var inputText: String = ""
     @State private var isStreaming: Bool = false
     @State private var errorBanner: String?
+    @State private var showModelPickerSheet: Bool = false
+    @State private var copiedMessageID: UUID?
     @State private var streamingTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
 
@@ -302,9 +305,16 @@ struct CopilotConversationScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Exact `ChatHeaderView` (`photo_14_2026-12-01_01-37-59.jpg`):
+            // Left `<` circle + Left-aligned `New conversation` / `Auto` + Right `•••` circle!
+            topConversationHeader
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 16) {
+                    VStack(spacing: 20) {
                         HStack(spacing: 4) {
                             if let docsURL = URL(string: "https://docs.github.com/copilot") {
                                 Link("Copilot", destination: docsURL)
@@ -315,32 +325,24 @@ struct CopilotConversationScreen: View {
                                 .foregroundStyle(PrimerPalette.fgMuted)
                         }
                         .font(.system(size: 13.5))
-                        .padding(.top, 12)
+                        .padding(.top, 10)
 
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 22) {
                             ForEach(messages) { msg in
-                                messageBubble(msg)
+                                messageRow(msg)
                                     .id(msg.id)
                             }
                         }
                         .padding(.horizontal, 16)
 
                         if let errorBanner {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(PrimerPalette.fgAttention)
-                                Text(errorBanner)
-                                    .font(.footnote)
-                                    .foregroundStyle(PrimerPalette.fgDefault)
-                                Spacer()
-                            }
-                            .padding(12)
-                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .padding(.horizontal, 16)
+                            errorBannerCard(errorBanner)
+                                .padding(.horizontal, 16)
                         }
                     }
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 18)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: messages.last?.content) {
                     if let lastID = messages.last?.id {
                         proxy.scrollTo(lastID, anchor: .bottom)
@@ -349,95 +351,29 @@ struct CopilotConversationScreen: View {
             }
 
             if messages.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(suggestionCards, id: \.prompt) { card in
-                            Button {
-                                HapticFeedback.tap()
-                                inputText = card.prompt
-                                sendPrompt()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(card.category)
-                                        .font(.system(size: 14.5, weight: .semibold))
-                                        .foregroundStyle(PrimerPalette.fgDefault)
-                                    Text(card.prompt)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                                .frame(width: 236, alignment: .leading)
-                                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
-                            }
-                            .buttonStyle(TactilePressStyle())
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-                }
+                suggestionCarousel
             }
 
             composerBar
                 .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
         }
-        .background(PrimerPalette.canvasPrimary)
-        .navigationBarBackButtonHidden(true)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                NativeToolbarBackButton { dismiss() }
-            }
-            ToolbarItem(placement: .principal) {
-                Menu {
-                    ForEach(CopilotModelOption.catalog, id: \.displayName) { opt in
-                        Button {
-                            selectedModel = opt
-                        } label: {
-                            Text("\(opt.displayName) — \(opt.contextSummary)")
-                        }
-                    }
-                } label: {
-                    VStack(spacing: 1) {
-                        Text(headerTitle)
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(PrimerPalette.fgDefault)
-                            .lineLimit(1)
-                        Text(selectedModel.shortSubtitle)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(PrimerPalette.fgMuted)
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    ForEach(CopilotModelOption.catalog, id: \.displayName) { opt in
-                        Button("Model: \(opt.displayName)") {
-                            selectedModel = opt
-                        }
-                    }
-                    if !messages.isEmpty {
-                        Divider()
-                        Button("Delete conversation", role: .destructive) {
-                            streamingTask?.cancel()
-                            sessionStore.deleteCopilotThread(threadID)
-                            dismiss()
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .accessibilityLabel("Conversation Options")
-            }
+        .background(PrimerPalette.bgDefault)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showModelPickerSheet) {
+            CopilotModelPickerSheet(selectedModel: $selectedModel)
         }
         .onAppear {
             if let existing = sessionStore.copilotThreads.first(where: { $0.id == threadID }) {
                 messages = existing.messages
+                remoteThreadID = existing.remoteThreadID
+                if let savedOpt = CopilotModelOption.catalog.first(where: { $0.id == existing.modelID }) {
+                    selectedModel = savedOpt
+                }
             } else {
+                if let preferred = CopilotModelOption.catalog.first(where: { $0.id == defaultModelID }) {
+                    selectedModel = preferred
+                }
                 composerFocused = true
             }
         }
@@ -446,54 +382,271 @@ struct CopilotConversationScreen: View {
         }
     }
 
-    private func messageBubble(_ msg: CopilotChatMessage) -> some View {
-        VStack(alignment: msg.role == .user ? .trailing : .leading, spacing: 6) {
-            if msg.role == .user {
-                Text(msg.content)
-                    .font(.system(size: 15.5))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color(red: 0.14, green: 0.44, blue: 0.90), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        OcticonView(name: "copilot", size: 14)
-                            .foregroundStyle(PrimerPalette.fgAccent)
-                        Text(selectedModel.displayName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(PrimerPalette.fgMuted)
-                    }
-                    GitHubMarkdownView(markdown: msg.content.isEmpty ? "Thinking..." : msg.content)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    private var topConversationHeader: some View {
+        HStack(spacing: 12) {
+            LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 42) {
+                dismiss()
             }
+
+            Button {
+                HapticFeedback.selection()
+                showModelPickerSheet = true
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(headerTitle)
+                        .font(.system(size: 17.5, weight: .bold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(selectedModel.shortSubtitle)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PrimerPalette.fgSubtle)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                Button {
+                    showModelPickerSheet = true
+                } label: {
+                    Label("Change Model (\(selectedModel.displayName))", systemImage: "cpu")
+                }
+
+                if !messages.isEmpty {
+                    Button {
+                        streamingTask?.cancel()
+                        messages.removeAll()
+                        remoteThreadID = nil
+                        errorBanner = nil
+                    } label: {
+                        Label("Clear Conversation", systemImage: "eraser")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        streamingTask?.cancel()
+                        sessionStore.deleteCopilotThread(threadID)
+                        dismiss()
+                    } label: {
+                        Label("Delete Conversation", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .frame(width: 42, height: 42)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("Conversation Options")
         }
     }
 
+    /// Official `UserMessageCell` (subtle dark charcoal bubble) + `ThinkingCell` + `TextMessageSegmentCell` (clean GFM on canvas).
+    @ViewBuilder
+    private func messageRow(_ msg: CopilotChatMessage) -> some View {
+        if msg.role == .user {
+            HStack {
+                Spacer(minLength: 48)
+                Text(msg.content)
+                    .font(.system(size: 16))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(
+                        Color(red: 0.133, green: 0.157, blue: 0.192),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(PrimerPalette.hairline, lineWidth: 0.6)
+                    )
+            }
+        } else if msg.content.isEmpty {
+            // `ThinkingCell` (`Copilot/ThinkingCell.swift`)
+            CopilotThinkingRowView()
+        } else {
+            // `TextMessageSegmentCell` + `CopilotAvatarView` directly on `#01030A` canvas
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(red: 0.110, green: 0.133, blue: 0.172))
+                            .frame(width: 26, height: 26)
+                            .overlay(Circle().strokeBorder(PrimerPalette.hairline, lineWidth: 0.6))
+                        OcticonView(name: "copilot", size: 14)
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                    }
+
+                    Text("Copilot")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+
+                    if selectedModel.displayName != "Auto" {
+                        Text("· \(selectedModel.shortSubtitle)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+
+                    Spacer()
+                }
+
+                GitHubMarkdownView(markdown: msg.content)
+
+                if !isStreaming || msg.id != messages.last?.id {
+                    HStack(spacing: 14) {
+                        Button {
+                            UIPasteboard.general.string = msg.content
+                            HapticFeedback.selection()
+                            copiedMessageID = msg.id
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: copiedMessageID == msg.id ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                if copiedMessageID == msg.id {
+                                    Text("Copied")
+                                        .font(.system(size: 12))
+                                }
+                            }
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Copy response")
+
+                        Spacer()
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func errorBannerCard(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(PrimerPalette.fgAttention)
+                    .padding(.top, 1)
+
+                Text(message)
+                    .font(.system(size: 14))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 12) {
+                if let lastUser = messages.last(where: { $0.role == .user })?.content {
+                    Button("Retry") {
+                        HapticFeedback.tap()
+                        inputText = lastUser
+                        if messages.last?.role == .user {
+                            messages.removeLast()
+                        }
+                        sendPrompt()
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgAccent)
+                }
+
+                if message.lowercased().contains("copilot") || message.contains("403"),
+                   let activateURL = URL(string: "https://github.com/copilot") {
+                    Link("Open github.com/copilot", destination: activateURL)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgAccent)
+                }
+            }
+        }
+        .padding(14)
+        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.8))
+    }
+
+    private var suggestionCarousel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(suggestionCards, id: \.prompt) { card in
+                    Button {
+                        HapticFeedback.tap()
+                        inputText = card.prompt
+                        sendPrompt()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(card.category)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                            Text(card.prompt)
+                                .font(.system(size: 14))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .frame(width: 238, alignment: .leading)
+                        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
+                    }
+                    .buttonStyle(TactilePressStyle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+    }
+
+    /// Exact `ChatInputView` (`photo_14_2026-12-01_01-37-59.jpg`): dark `#161B22` capsule + hairline border.
     private var composerBar: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .bottom, spacing: 8) {
             TextField("Ask Copilot", text: $inputText, axis: .vertical)
+                .font(.system(size: 16))
+                .foregroundStyle(PrimerPalette.fgDefault)
                 .focused($composerFocused)
-                .lineLimit(1...4)
-                .padding(.horizontal, 16)
+                .lineLimit(1...5)
+                .submitLabel(.send)
+                .onSubmit {
+                    if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        sendPrompt()
+                    }
+                }
+                .padding(.leading, 18)
+                .padding(.trailing, 6)
                 .padding(.vertical, 12)
 
             if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isStreaming {
                 Button {
                     sendPrompt()
                 } label: {
-                    Image(systemName: isStreaming ? "stop.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 27))
-                        .foregroundStyle(PrimerPalette.fgAccent)
+                    ZStack {
+                        Circle()
+                            .fill(isStreaming ? PrimerPalette.canvasCard : PrimerPalette.fgAccent)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+                            .font(.system(size: isStreaming ? 12 : 14, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                 }
                 .padding(.trailing, 8)
+                .padding(.bottom, 7)
+                .accessibilityLabel(isStreaming ? "Stop generating" : "Send message")
             }
         }
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .background(Color(red: 0.098, green: 0.118, blue: 0.149), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(PrimerPalette.hairline, lineWidth: 0.9)
+        )
     }
 
     private func sendPrompt() {
@@ -517,21 +670,35 @@ struct CopilotConversationScreen: View {
 
         let historySnapshot = Array(messages.dropLast())
         let modelID = selectedModel.id
+        let existingRemote = remoteThreadID
         isStreaming = true
 
         streamingTask = Task {
             let token = await GitHubAPIClient.shared.currentToken()
             do {
-                try await GitHubAPIClient.shared.copilotClient.streamCompletion(
+                let result = try await GitHubAPIClient.shared.copilotClient.streamCompletion(
                     messages: historySnapshot,
                     modelID: modelID,
-                    token: token
+                    token: token,
+                    existingRemoteThreadID: existingRemote
                 ) { delta in
                     await MainActor.run {
                         if let idx = messages.firstIndex(where: { $0.id == assistantID }) {
                             messages[idx].content += delta
                         }
                     }
+                }
+                if let newRemote = result.remoteThreadID {
+                    remoteThreadID = newRemote
+                }
+                if let idx = messages.firstIndex(where: { $0.id == assistantID }), messages[idx].content.isEmpty {
+                    messages.remove(at: idx)
+                    errorBanner = "Copilot returned an empty response. Please try again."
+                }
+                persistThread()
+            } catch is CancellationError {
+                if let idx = messages.firstIndex(where: { $0.id == assistantID }), messages[idx].content.isEmpty {
+                    messages.remove(at: idx)
                 }
                 persistThread()
             } catch {
@@ -553,8 +720,115 @@ struct CopilotConversationScreen: View {
             title: String(title.prefix(64)),
             modelID: selectedModel.id,
             messages: messages,
-            updatedAt: .now
+            updatedAt: .now,
+            remoteThreadID: remoteThreadID
         )
         sessionStore.upsertCopilotThread(thread)
+    }
+}
+
+// MARK: - `ThinkingCell` (`Copilot.framework` shimmer indicator)
+
+private struct CopilotThinkingRowView: View {
+    @State private var pulse: Bool = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(Color(red: 0.110, green: 0.133, blue: 0.172))
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().strokeBorder(PrimerPalette.hairline, lineWidth: 0.6))
+                OcticonView(name: "copilot", size: 14)
+                    .foregroundStyle(Color(red: 0.68, green: 0.52, blue: 1.0))
+            }
+
+            Text("Thinking…")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(PrimerPalette.fgMuted)
+                .opacity(pulse ? 0.45 : 1.0)
+                .animation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true), value: pulse)
+
+            Spacer()
+        }
+        .onAppear {
+            pulse = true
+        }
+    }
+}
+
+// MARK: - `AllModelsView` Sheet (`Copilot.framework` model selector)
+
+private struct CopilotModelPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selectedModel: CopilotModelOption
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 0) {
+                    Divider().background(PrimerPalette.hairline)
+
+                    ForEach(Array(CopilotModelOption.catalog.enumerated()), id: \.element.displayName) { idx, opt in
+                        Button {
+                            HapticFeedback.selection()
+                            selectedModel = opt
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 14) {
+                                NativeBrandIcon(name: opt.providerBrandIcon, size: 22, tinted: true)
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .frame(width: 28, height: 28)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(opt.displayName)
+                                        .font(.system(size: 16.5, weight: .medium))
+                                        .foregroundStyle(PrimerPalette.fgDefault)
+                                    Text(opt.contextSummary)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                }
+
+                                Spacer()
+
+                                if selectedModel.displayName == opt.displayName {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(PrimerPalette.fgAccent)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .background(PrimerPalette.canvasElevated)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx + 1 < CopilotModelOption.catalog.count {
+                            Divider()
+                                .background(PrimerPalette.hairline)
+                                .padding(.leading, 58)
+                                .background(PrimerPalette.canvasElevated)
+                        }
+                    }
+
+                    Divider().background(PrimerPalette.hairline)
+                }
+            }
+            .background(PrimerPalette.bgDefault)
+            .navigationTitle("Model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
