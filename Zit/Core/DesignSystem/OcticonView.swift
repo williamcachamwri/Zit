@@ -63,7 +63,8 @@ struct OcticonView: View {
         case "zap": "bolt"
         case "check": "checkmark"
         case "x": "xmark"
-        default: "circle.grid.cross"
+        case "generic", "website", "url", "globe": "link"
+        default: "link"
         }
     }
 }
@@ -74,17 +75,26 @@ struct NativeBrandIcon: View {
     var tinted: Bool = true
 
     var body: some View {
-        let assetName = name.hasPrefix("ghui-") || name.hasPrefix("ghemoji-") || name.hasPrefix("appicon-")
-            ? name
-            : "ghui-\(name)"
-        if UIImage(named: assetName) != nil {
-            Image(assetName)
-                .renderingMode(tinted ? .template : .original)
-                .resizable()
-                .scaledToFit()
-                .frame(width: size, height: size)
+        let lower = name.lowercased()
+        if lower == "generic" || lower == "website" || lower == "url" {
+            OcticonView(name: "link", size: size)
         } else {
-            OcticonView(name: name, size: size)
+            let mappedName: String = switch lower {
+            case "x": "ghui-twitter"
+            default:
+                (name.hasPrefix("ghui-") || name.hasPrefix("ghemoji-") || name.hasPrefix("appicon-"))
+                    ? name
+                    : "ghui-\(lower)"
+            }
+            if UIImage(named: mappedName) != nil {
+                Image(mappedName)
+                    .renderingMode(tinted ? .template : .original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+            } else {
+                OcticonView(name: lower, size: size)
+            }
         }
     }
 }

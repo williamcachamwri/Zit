@@ -50,12 +50,12 @@ enum PrimerPalette {
     static let borderDangerEmphasis = dynamic(light: (0.8118, 0.1333, 0.1804, 1.0000), dark: (0.8549, 0.2118, 0.2000, 1.0000))
     static let borderDoneEmphasis = dynamic(light: (0.5098, 0.3137, 0.8745, 1.0000), dark: (0.5373, 0.3412, 0.8980, 1.0000))
 
-    // True OLED / Deep Canvas matching iOS 26 GitHub dark screenshots
+    // True OLED / Deep Canvas matching official GitHub.app iOS 26 dark screenshots (`#01030A` canvas, `#0F141B` elevated, `#282E39` card/pill)
     static let fgSubtle = dynamic(light: (0.4314, 0.4667, 0.5059, 1.0), dark: (0.4314, 0.4627, 0.5059, 1.0))
-    static let canvasPrimary = dynamic(light: (0.9647, 0.9725, 0.9804, 1.0), dark: (0.0275, 0.0353, 0.0510, 1.0))
-    static let canvasElevated = dynamic(light: (1.0, 1.0, 1.0, 1.0), dark: (0.0745, 0.0941, 0.1255, 1.0))
-    static let canvasCard = dynamic(light: (1.0, 1.0, 1.0, 1.0), dark: (0.0902, 0.1137, 0.1490, 1.0))
-    static let hairline = dynamic(light: (0.8157, 0.8431, 0.8706, 0.7), dark: (0.1882, 0.2118, 0.2392, 0.75))
+    static let canvasPrimary = dynamic(light: (0.9647, 0.9725, 0.9804, 1.0), dark: (0.0039, 0.0118, 0.0392, 1.0))
+    static let canvasElevated = dynamic(light: (1.0, 1.0, 1.0, 1.0), dark: (0.0588, 0.0784, 0.1059, 1.0))
+    static let canvasCard = dynamic(light: (1.0, 1.0, 1.0, 1.0), dark: (0.1569, 0.1804, 0.2235, 1.0))
+    static let hairline = dynamic(light: (0.8157, 0.8431, 0.8706, 0.7), dark: (0.1451, 0.1725, 0.2157, 0.85))
 
     static func languageColor(for name: String?, hex: String? = nil) -> Color {
         if let hex, let parsed = Color(hex: hex) { return parsed }

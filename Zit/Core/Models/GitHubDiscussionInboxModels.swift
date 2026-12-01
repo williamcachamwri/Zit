@@ -352,7 +352,21 @@ nonisolated struct RecentActivityItem: Identifiable, Codable, Hashable, Sendable
     let updatedAt: Date
 }
 
+nonisolated struct GitHubCodeSearchResultItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let repoOwner: String
+    let repoName: String
+    let repoAvatarURL: URL?
+    let path: String
+    let branch: String
+    let fragments: [String]
+
+    var repoFullName: String { "\(repoOwner)/\(repoName)" }
+    var fileName: String { (path as NSString).lastPathComponent }
+}
+
 struct GitHubSearchResults: Sendable {
+    var codeItems: [GitHubCodeSearchResultItem] = []
     var repositories: [GitHubRepository] = []
     var issues: [GitHubIssueSummary] = []
     var pullRequests: [GitHubPullRequestSummary] = []
@@ -368,12 +382,14 @@ struct CopilotModelOption: Identifiable, Hashable, Sendable {
     let contextSummary: String
 
     static let catalog: [CopilotModelOption] = [
-        CopilotModelOption(id: "openai/gpt-4.1", displayName: "Auto", shortSubtitle: "Auto", providerBrandIcon: "copilot", contextSummary: "Automatic model routing · GPT-4.1"),
-        CopilotModelOption(id: "openai/gpt-4.1", displayName: "GPT-4.1", shortSubtitle: "GPT-4.1", providerBrandIcon: "openai", contextSummary: "OpenAI · Balanced coding & reasoning"),
-        CopilotModelOption(id: "openai/o4-mini", displayName: "o4-mini", shortSubtitle: "o4-mini", providerBrandIcon: "openai", contextSummary: "OpenAI · Fast multi-step reasoning"),
-        CopilotModelOption(id: "deepseek/DeepSeek-R1", displayName: "DeepSeek R1", shortSubtitle: "DeepSeek R1", providerBrandIcon: "deepseek", contextSummary: "DeepSeek · Deep chain-of-thought"),
+        CopilotModelOption(id: "auto", displayName: "Auto", shortSubtitle: "Auto", providerBrandIcon: "copilot", contextSummary: "Automatic Copilot model routing"),
+        CopilotModelOption(id: "gpt-4.1", displayName: "GPT-4.1", shortSubtitle: "GPT-4.1", providerBrandIcon: "openai", contextSummary: "OpenAI · General coding & reasoning"),
+        CopilotModelOption(id: "gpt-4o", displayName: "GPT-4o", shortSubtitle: "GPT-4o", providerBrandIcon: "openai", contextSummary: "OpenAI · Fast multimodal assistant"),
+        CopilotModelOption(id: "claude-sonnet-4", displayName: "Claude Sonnet 4", shortSubtitle: "Claude Sonnet 4", providerBrandIcon: "anthropic", contextSummary: "Anthropic · Deep code synthesis"),
+        CopilotModelOption(id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro", shortSubtitle: "Gemini 2.5 Pro", providerBrandIcon: "gemini", contextSummary: "Google · Long-context architecture"),
+        CopilotModelOption(id: "o4-mini", displayName: "o4-mini", shortSubtitle: "o4-mini", providerBrandIcon: "openai", contextSummary: "OpenAI · Fast multi-step reasoning"),
+        CopilotModelOption(id: "deepseek/DeepSeek-R1", displayName: "DeepSeek R1", shortSubtitle: "DeepSeek R1", providerBrandIcon: "deepseek", contextSummary: "DeepSeek · Chain-of-thought"),
         CopilotModelOption(id: "xai/grok-3-mini", displayName: "Grok 3 Mini", shortSubtitle: "Grok 3 Mini", providerBrandIcon: "xai", contextSummary: "xAI · Low-latency technical analysis"),
-        CopilotModelOption(id: "microsoft/Phi-4", displayName: "Phi-4", shortSubtitle: "Phi-4", providerBrandIcon: "microsoft", contextSummary: "Microsoft · Compact code specialist"),
     ]
 }
 
@@ -397,6 +413,7 @@ struct CopilotConversationThread: Identifiable, Codable, Hashable, Sendable {
     var modelID: String
     var messages: [CopilotChatMessage]
     var updatedAt: Date
+    var remoteThreadID: String? = nil
 }
 
 struct AlternateIconOption: Identifiable, Hashable, Sendable {
@@ -404,6 +421,10 @@ struct AlternateIconOption: Identifiable, Hashable, Sendable {
     let slug: String
     let displayName: String
     var assetName: String { "appicon-\(slug)" }
+    /// `nil` resets `UIApplication.shared.setAlternateIconName(nil)` to the primary official GitHub AppIcon.
+    var alternateIconBundleName: String? {
+        slug == "primary-github" ? nil : slug
+    }
 
     static let allIcons: [AlternateIconOption] = [
         "primary-github", "holo", "copilot", "arctic-vibes", "solarwave", "ruby",
@@ -414,9 +435,12 @@ struct AlternateIconOption: Identifiable, Hashable, Sendable {
         "flow", "leaf", "navigator", "nostalgia", "pebble", "quack",
         "rainbow-black", "rainbow-primary", "rainbow-white", "replace", "white",
     ].map { slug in
-        let title = slug == "primary-github"
-            ? "Classic Octocat"
-            : slug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        let title: String = switch slug {
+        case "primary-github": "Default"
+        case "g1-chip": "G1 Chip"
+        case "rainbow-primary": "Rainbow"
+        default: slug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        }
         return AlternateIconOption(slug: slug, displayName: title)
     }
 }

@@ -9,3 +9,5 @@ xcuserdata/
 *.dSYM
 .DS_Store
 *.swp
+GitHubiOS/
+.sim_verify/

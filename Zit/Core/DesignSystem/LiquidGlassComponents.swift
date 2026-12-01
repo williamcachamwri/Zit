@@ -140,6 +140,9 @@ struct MyWorkIconBadge: View {
     }
 }
 
+/// Bottom-right floating `[ 💬 Comment ]  ( ⓘ )` Liquid Glass cluster (`Ảnh 4` & `Ảnh 5` parity).
+/// Uses `.buttonStyle(.plain)` with `.contentShape(...)` inside the label and `.glassEffect(.regular.interactive(), ...)`
+/// applied on the outer `Button` (matching `LiquidGlassIconButton`) so taps on `(ⓘ)` NEVER get swallowed!
 struct FloatingDetailActionsCluster: View {
     let onComment: () -> Void
     let onInfo: () -> Void
@@ -154,27 +157,29 @@ struct FloatingDetailActionsCluster: View {
                     HStack(spacing: 7) {
                         OcticonView(name: "comment", size: 16)
                         Text("Comment")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                     }
                     .foregroundStyle(PrimerPalette.fgDefault)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 17)
                     .padding(.vertical, 11)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .contentShape(.capsule)
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .accessibilityLabel("Comment")
 
                 Button {
                     HapticFeedback.tap()
                     onInfo()
                 } label: {
-                    Image(systemName: "info")
-                        .font(.system(size: 15, weight: .bold))
+                    OcticonView(name: "info", size: 19, prefer24: true)
                         .foregroundStyle(PrimerPalette.fgDefault)
-                        .frame(width: 42, height: 42)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
                 }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("Details and Metadata")
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Info")
             }
         }
     }
