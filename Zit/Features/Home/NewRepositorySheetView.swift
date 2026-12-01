@@ -39,9 +39,13 @@ struct NewRepositorySheetView: View {
             .background(PrimerPalette.canvasPrimary)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    LiquidGlassIconButton(systemImage: "xmark", accessibilityTitle: "Cancel", size: 38) {
+                    Button {
                         dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
                     }
+                    .accessibilityLabel("Cancel")
                 }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
@@ -67,10 +71,8 @@ struct NewRepositorySheetView: View {
                         } else {
                             Text(step == 1 ? "Next" : "Create")
                                 .font(.system(size: 15, weight: .semibold))
-                                .padding(.horizontal, 6)
                         }
                     }
-                    .buttonStyle(.glass)
                     .disabled(trimmedName.isEmpty || isCreating)
                 }
             }

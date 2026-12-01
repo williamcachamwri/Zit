@@ -193,7 +193,7 @@ struct NativeGitHubLoginView: View {
 
                 Spacer()
 
-                LiquidGlassIconButton(systemImage: "questionmark.circle", accessibilityTitle: "Enterprise Help", size: 36) {
+                LiquidGlassIconButton(systemImage: "questionmark", accessibilityTitle: "Enterprise Help", size: 36) {
                     showEnterpriseHelpAlert = true
                 }
             }

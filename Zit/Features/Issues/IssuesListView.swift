@@ -1,22 +1,23 @@
 import SwiftUI
 
-/// Exact match to Screenshot #4 (`Issues`: `<` back, `Issues` title, `[ + | 🔍 ]` Liquid Glass capsule,
-/// Filter Bar `Open ⌄`, `Created by me ⌄`, `Visibility ⌄`, `Organization ⌄`, green target icon,
-/// `owner / repo #number`, `3d`, title, and multi-color wrapping `IssueLabelPill`s).
 struct IssuesListView: View {
     @Environment(\.dismiss) private var dismiss
 
     let login: String
+    var filterPreset: String? = nil
+    var repoScope: String? = nil
     @Binding var navigationPath: NavigationPath
 
     @State private var stateFilter: String = "open"
-    @State private var roleFilter: String = "author" // author, assignee, mentions
+    @State private var roleFilter: String = "author" // all, author, assignee, mentions
+    @State private var visibilityFilter: String = "all" // all, public, private
     @State private var issues: [GitHubIssueSummary] = []
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
     @State private var showNewIssueSheet: Bool = false
     @State private var showFilterSearch: Bool = false
     @State private var keyword: String = ""
+    @State private var didApplyPreset: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,7 +31,7 @@ struct IssuesListView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit {
-                            Task { await loadIssues() }
+                            Task { await loadIssues(bypassCache: true) }
                         }
                 }
                 .padding(.horizontal, 14)
@@ -49,9 +50,9 @@ struct IssuesListView: View {
                         .frame(maxWidth: .infinity)
                 } else if issues.isEmpty {
                     ContentUnavailableView(
-                        "No Issues",
+                        "No issues found",
                         systemImage: "smallcircle.filled.circle",
-                        description: Text(errorMessage ?? "No matching issues found for @\(login).")
+                        description: Text(errorMessage ?? "Use fewer filters or reset all filters.")
                     )
                     .padding(.top, 60)
                 } else {
@@ -78,56 +79,53 @@ struct IssuesListView: View {
                 }
             }
             .refreshable {
-                await loadIssues()
+                await loadIssues(bypassCache: true)
             }
         }
         .background(PrimerPalette.canvasPrimary)
-        .navigationBarBackButtonHidden(true)
+        .navigationTitle("Issues")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                HStack(spacing: 12) {
-                    LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                        dismiss()
-                    }
-                    Text("Issues")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                GlassEffectContainer(spacing: 0) {
-                    HStack(spacing: 18) {
-                        Button {
-                            HapticFeedback.tap()
-                            showNewIssueSheet = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .semibold))
-                        }
-                        .accessibilityLabel("New Issue")
-
-                        Button {
-                            HapticFeedback.tap()
-                            withAnimation(FluidMotion.snappy) { showFilterSearch.toggle() }
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 15.5, weight: .semibold))
-                        }
-                        .accessibilityLabel("Search Issues")
-                    }
-                    .foregroundStyle(PrimerPalette.fgDefault)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    HapticFeedback.tap()
+                    showNewIssueSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
                 }
+                .accessibilityLabel("New Issue")
+
+                Button {
+                    HapticFeedback.tap()
+                    withAnimation(FluidMotion.snappy) { showFilterSearch.toggle() }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15.5, weight: .semibold))
+                }
+                .accessibilityLabel("Search Issues")
             }
         }
         .sheet(isPresented: $showNewIssueSheet) {
             CreateIssueFlowView()
         }
-        .task(id: "\(stateFilter)-\(roleFilter)") {
-            await loadIssues()
+        .onAppear {
+            guard !didApplyPreset else { return }
+            didApplyPreset = true
+            if repoScope != nil {
+                roleFilter = "all"
+            } else if let preset = filterPreset {
+                if ["author", "assignee", "mentions"].contains(preset) {
+                    roleFilter = preset
+                }
+            }
+        }
+        .task(id: "\(stateFilter)-\(roleFilter)-\(visibilityFilter)-\(repoScope ?? "")") {
+            await loadIssues(bypassCache: false)
         }
     }
 
@@ -144,16 +142,31 @@ struct IssuesListView: View {
                     }
 
                     Menu {
+                        Button("All") { roleFilter = "all" }
                         Button("Created by me") { roleFilter = "author" }
-                        Button("Assigned") { roleFilter = "assignee" }
-                        Button("Mentioned") { roleFilter = "mentions" }
+                        Button("Assigned to me") { roleFilter = "assignee" }
+                        Button("Mentions me") { roleFilter = "mentions" }
                     } label: {
-                        let label = roleFilter == "author" ? "Created by me" : roleFilter.capitalized
+                        let label: String = switch roleFilter {
+                        case "author": "Created by me"
+                        case "assignee": "Assigned"
+                        case "mentions": "Mentioned"
+                        default: "Author"
+                        }
                         pill(label)
                     }
 
-                    pill("Visibility")
-                    pill("Organization")
+                    if repoScope == nil {
+                        Menu {
+                            Button("All") { visibilityFilter = "all" }
+                            Button("Public") { visibilityFilter = "public" }
+                            Button("Private") { visibilityFilter = "private" }
+                        } label: {
+                            pill(visibilityFilter == "all" ? "Visibility" : visibilityFilter.capitalized)
+                        }
+                    } else if let repoScope {
+                        pill(repoScope)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -221,17 +234,28 @@ struct IssuesListView: View {
         .contentShape(.rect)
     }
 
-    private func loadIssues() async {
+    private func loadIssues(bypassCache: Bool) async {
         isLoading = true
-        var q = "is:issue \(roleFilter):\(login)"
+        var q = "is:issue"
+        if let repoScope, !repoScope.isEmpty {
+            q += " repo:\(repoScope)"
+        }
+        if roleFilter != "all" && !login.isEmpty {
+            q += " \(roleFilter):\(login)"
+        } else if repoScope == nil && !login.isEmpty {
+            q += " involves:\(login)"
+        }
         if stateFilter != "all" {
             q += " is:\(stateFilter)"
+        }
+        if visibilityFilter != "all" && repoScope == nil {
+            q += " is:\(visibilityFilter)"
         }
         if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             q += " \(keyword)"
         }
         do {
-            issues = try await GitHubAPIClient.shared.searchIssues(query: q)
+            issues = try await GitHubAPIClient.shared.searchIssues(query: q, bypassCache: bypassCache)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -240,7 +264,6 @@ struct IssuesListView: View {
     }
 }
 
-/// Custom SwiftUI `Layout` for wrapping multi-color GitHub labels cleanly (`Screenshot #4`).
 struct FlowLabelLayout: Layout {
     var spacing: CGFloat = 6
 

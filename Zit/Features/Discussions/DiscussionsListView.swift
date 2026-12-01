@@ -7,6 +7,7 @@ struct DiscussionsListView: View {
     @Environment(\.dismiss) private var dismiss
 
     let login: String
+    var repoScope: String? = nil
     @Binding var navigationPath: NavigationPath
 
     @State private var unansweredOnly: Bool = false
@@ -87,7 +88,7 @@ struct DiscussionsListView: View {
                 }
             }
             .refreshable {
-                await loadDiscussions()
+                await loadDiscussions(bypassCache: true)
             }
         }
         .background(PrimerPalette.canvasPrimary)
@@ -95,17 +96,12 @@ struct DiscussionsListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                LiquidGlassIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Search Discussions", size: 40) {}
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
         }
-        .task(id: unansweredOnly) {
-            await loadDiscussions()
+        .task(id: "\(unansweredOnly)-\(repoScope ?? "")") {
+            await loadDiscussions(bypassCache: false)
         }
     }
 
@@ -150,10 +146,15 @@ struct DiscussionsListView: View {
         .contentShape(.rect)
     }
 
-    private func loadDiscussions() async {
+    private func loadDiscussions(bypassCache: Bool) async {
         isLoading = true
         do {
-            discussions = try await GitHubAPIClient.shared.fetchDiscussions(login: login, unansweredOnly: unansweredOnly)
+            discussions = try await GitHubAPIClient.shared.fetchDiscussions(
+                login: login,
+                repoScope: repoScope,
+                unansweredOnly: unansweredOnly,
+                bypassCache: bypassCache
+            )
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -248,11 +249,17 @@ struct DiscussionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
+        }
+        .refreshable {
+            comments = await GitHubAPIClient.shared.fetchDiscussionComments(
+                owner: discussion.repoOwner,
+                name: discussion.repoName,
+                number: discussion.number,
+                bypassCache: true
+            )
         }
         .task {
             comments = await GitHubAPIClient.shared.fetchDiscussionComments(

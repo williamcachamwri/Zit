@@ -8,6 +8,7 @@ struct RootTabContainerView: View {
     @State private var homePath = NavigationPath()
     @State private var inboxPath = NavigationPath()
     @State private var explorePath = NavigationPath()
+    @State private var copilotPath = NavigationPath()
     @State private var showDeepLinkedArcade = false
 
     enum TabID: Hashable {
@@ -55,14 +56,14 @@ struct RootTabContainerView: View {
 
     private var authenticatedTabShell: some View {
         TabView(selection: $selectedTab) {
-            Tab("Home", systemImage: "house.fill", value: .home) {
+            Tab("Home", image: "octicon-home-fill-24", value: .home) {
                 NavigationStack(path: $homePath) {
                     HomeDashboardView(navigationPath: $homePath)
                         .zitRouteDestinations(path: $homePath)
                 }
             }
 
-            Tab("Inbox", systemImage: "tray.fill", value: .inbox) {
+            Tab("Inbox", image: "octicon-inbox-fill-24", value: .inbox) {
                 NavigationStack(path: $inboxPath) {
                     InboxNotificationsView(navigationPath: $inboxPath)
                         .zitRouteDestinations(path: $inboxPath)
@@ -70,16 +71,18 @@ struct RootTabContainerView: View {
             }
             .badge(sessionStore.unreadNotificationsCount)
 
-            Tab("Explore", systemImage: "binoculars.fill", value: .explore) {
+            Tab("Explore", image: "octicon-telescope-fill-24", value: .explore) {
                 NavigationStack(path: $explorePath) {
                     ExploreHubView(navigationPath: $explorePath)
                         .zitRouteDestinations(path: $explorePath)
                 }
             }
 
-            Tab("Copilot", image: "ghui-github-copilot-logo-white", value: .copilot) {
-                NavigationStack {
-                    CopilotChatView()
+            // Fixed Ảnh 1: ONLY the 24pt Copilot icon (`octicon-copilot-24`), NO wide "GitHub Copilot" wordmark!
+            Tab("Copilot", image: "octicon-copilot-24", value: .copilot) {
+                NavigationStack(path: $copilotPath) {
+                    CopilotChatView(navigationPath: $copilotPath)
+                        .zitRouteDestinations(path: $copilotPath)
                 }
             }
         }
@@ -192,16 +195,16 @@ extension View {
             switch route {
             case .profile(let login):
                 UserProfileView(login: login, navigationPath: path)
-            case .pullRequests(let login, _):
-                PullRequestsListView(login: login, navigationPath: path)
+            case .pullRequests(let login, let preset, let repoScope):
+                PullRequestsListView(login: login, filterPreset: preset, repoScope: repoScope, navigationPath: path)
             case .pullRequestDetail(let owner, let repo, let number):
                 PullRequestDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
-            case .issues(let login, _):
-                IssuesListView(login: login, navigationPath: path)
+            case .issues(let login, let preset, let repoScope):
+                IssuesListView(login: login, filterPreset: preset, repoScope: repoScope, navigationPath: path)
             case .issueDetail(let owner, let repo, let number):
                 IssueDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
-            case .discussions(let login):
-                DiscussionsListView(login: login, navigationPath: path)
+            case .discussions(let login, let repoScope):
+                DiscussionsListView(login: login, repoScope: repoScope, navigationPath: path)
             case .discussionDetail(let discussion):
                 DiscussionDetailView(discussion: discussion)
             case .repositories(let login, let title):
@@ -211,7 +214,17 @@ extension View {
             case .repoFileTree(let owner, let name, let branch, let subpath):
                 RepoFileTreeBrowserView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
             case .repoCodeFile(let owner, let name, let branch, let subpath):
-                RepoCodeFileView(owner: owner, name: name, branch: branch, path: subpath)
+                RepoCodeFileView(owner: owner, name: name, branch: branch, path: subpath, navigationPath: path)
+            case .repoCommits(let owner, let name, let branch):
+                RepoCommitsListView(owner: owner, name: name, branch: branch, navigationPath: path)
+            case .repoCommitDetail(let owner, let name, let sha):
+                RepoCommitDetailView(owner: owner, name: name, sha: sha, navigationPath: path)
+            case .repoReleases(let owner, let name):
+                RepoReleasesView(owner: owner, name: name, navigationPath: path)
+            case .repoActions(let owner, let name):
+                RepoActionsListView(owner: owner, name: name)
+            case .repoUsers(let owner, let name, let kind):
+                RepoUsersListView(owner: owner, name: name, kind: kind, navigationPath: path)
             case .starred(let login):
                 StarredRepositoriesView(login: login, navigationPath: path)
             case .organizations(let login):

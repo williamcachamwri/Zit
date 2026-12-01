@@ -61,7 +61,7 @@ struct PullRequestDetailView: View {
             }
             .background(PrimerPalette.canvasPrimary)
             .refreshable {
-                await loadDetail()
+                await loadDetail(bypassCache: true)
             }
 
             if pr != nil {
@@ -76,10 +76,8 @@ struct PullRequestDetailView: View {
         .navigationBarBackButtonHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
@@ -92,14 +90,11 @@ struct PullRequestDetailView: View {
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 if let url = URL(string: "https://github.com/\(owner)/\(repo)/pull/\(number)") {
                     ShareLink(item: url) {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(PrimerPalette.fgDefault)
-                            .frame(width: 40, height: 40)
-                            .glassEffect(.regular.interactive(), in: .circle)
                     }
                 }
             }
@@ -123,7 +118,7 @@ struct PullRequestDetailView: View {
             }
         }
         .task {
-            await loadDetail()
+            await loadDetail(bypassCache: false)
         }
     }
 
@@ -414,15 +409,31 @@ struct PullRequestDetailView: View {
         .padding(.horizontal, 16)
     }
 
-    private func loadDetail() async {
+    private func loadDetail(bypassCache: Bool) async {
         isLoading = true
         do {
-            let bundle = try await GitHubAPIClient.shared.fetchPullRequestDetail(owner: owner, name: repo, number: number)
+            let bundle = try await GitHubAPIClient.shared.fetchPullRequestDetail(owner: owner, name: repo, number: number, bypassCache: bypassCache)
             self.pr = bundle.pr
             self.checks = bundle.checks
             self.timeline = bundle.timeline
             self.diffFiles = bundle.files
             self.errorMessage = nil
+            let kind: RecentActivityItem.Kind = bundle.pr.isDraft
+                ? .prDraft
+                : (bundle.pr.state == "MERGED" ? .prMerged : (bundle.pr.state == "CLOSED" ? .prClosed : .prOpen))
+            sessionStore.recordRecentItem(
+                RecentActivityItem(
+                    id: "\(owner)/\(repo)#\(number)",
+                    kind: kind,
+                    owner: owner,
+                    repo: repo,
+                    number: number,
+                    title: bundle.pr.title,
+                    subtitle: nil,
+                    commentCount: bundle.pr.commentCount,
+                    updatedAt: .now
+                )
+            )
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -434,7 +445,7 @@ struct PullRequestDetailView: View {
         do {
             try await GitHubAPIClient.shared.mergePullRequest(owner: owner, name: repo, number: number)
             HapticFeedback.success()
-            await loadDetail()
+            await loadDetail(bypassCache: true)
         } catch {
             errorMessage = error.localizedDescription
             HapticFeedback.error()
@@ -659,6 +670,7 @@ struct PullRequestDiffBrowserSheet: View {
                                 selectedFile = file
                             } label: {
                                 HStack(spacing: 6) {
+                                    ProgrammingLanguageIconView(languageOrPath: file.filename, size: 16)
                                     Text((file.filename as NSString).lastPathComponent)
                                         .font(ZitTypography.mono(12.5, weight: .semibold))
                                     Text("+\(file.additions) -\(file.deletions)")
@@ -682,7 +694,8 @@ struct PullRequestDiffBrowserSheet: View {
                 Divider().background(PrimerPalette.hairline)
 
                 if let current = selectedFile ?? files.first {
-                    NativeDiffCollectionRepresentable(lines: current.patchLines)
+                    let lang = ProgrammingLanguageDescriptor.resolve(languageOrPath: current.filename)
+                    NativeDiffCollectionRepresentable(lines: current.patchLines, language: lang.id)
                 } else {
                     ContentUnavailableView("No Diff Available", systemImage: "doc.text")
                 }
@@ -693,7 +706,7 @@ struct PullRequestDiffBrowserSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .buttonStyle(.glass)
+                        .fontWeight(.semibold)
                 }
             }
         }

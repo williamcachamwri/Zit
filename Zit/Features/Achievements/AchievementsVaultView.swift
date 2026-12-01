@@ -56,10 +56,8 @@ struct AchievementsVaultView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
         }
         .fullScreenCover(isPresented: $showArcade) {

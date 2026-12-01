@@ -37,9 +37,13 @@ struct AuthenticationSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    LiquidGlassIconButton(systemImage: "xmark", accessibilityTitle: "Close", size: 36) {
+                    Button {
                         dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
                     }
+                    .accessibilityLabel("Close")
                 }
             }
             .sheet(isPresented: $showAddAccountLogin) {

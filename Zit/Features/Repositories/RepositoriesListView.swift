@@ -93,7 +93,7 @@ struct RepositoriesListView: View {
                 }
             }
             .refreshable {
-                await loadRepos()
+                await loadRepos(bypassCache: true)
             }
         }
         .background(PrimerPalette.canvasPrimary)
@@ -101,19 +101,17 @@ struct RepositoriesListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                LiquidGlassIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Filter", size: 40) {
+            ToolbarItem(placement: .topBarTrailing) {
+                NativeToolbarIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Filter") {
                     withAnimation(FluidMotion.snappy) { showSearch.toggle() }
                 }
             }
         }
         .task(id: typeFilter) {
-            await loadRepos()
+            await loadRepos(bypassCache: false)
         }
     }
 
@@ -176,10 +174,10 @@ struct RepositoriesListView: View {
         .contentShape(.rect)
     }
 
-    private func loadRepos() async {
+    private func loadRepos(bypassCache: Bool) async {
         isLoading = true
         do {
-            repositories = try await GitHubAPIClient.shared.fetchUserRepositories(login: login, typeFilter: typeFilter)
+            repositories = try await GitHubAPIClient.shared.fetchUserRepositories(login: login, typeFilter: typeFilter, bypassCache: bypassCache)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

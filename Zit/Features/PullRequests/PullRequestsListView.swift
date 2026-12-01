@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// Exact match to Screenshot #2 (`Pull Requests`: `<` back, `🔍` search, horizontal Liquid Glass filter pills
-/// `Open ⌄`, `Created by me ⌄`, `Visibility ⌄`, `Organization ⌄`, green PR icon, `owner / repo #num`, `3d`, title,
-/// and `✓ Checks` / `✕ Reviews` / `✕ Checks` / `💬 8` pills).
 struct PullRequestsListView: View {
     @Environment(\.dismiss) private var dismiss
 
     let login: String
+    var filterPreset: String? = nil
+    var repoScope: String? = nil
     @Binding var navigationPath: NavigationPath
 
     @State private var stateFilter: String = "open" // open, closed, all
@@ -17,15 +16,19 @@ struct PullRequestsListView: View {
     @State private var pullRequests: [GitHubPullRequestSummary] = []
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
+    @State private var didApplyPreset: Bool = false
 
     enum RoleFilter: String, CaseIterable {
+        case all = "All"
         case created = "Created by me"
         case assigned = "Assigned"
         case mentioned = "Mentioned"
         case reviewRequested = "Review requested"
 
         func qualifier(for login: String) -> String {
-            switch self {
+            guard !login.isEmpty else { return "" }
+            return switch self {
+            case .all: ""
             case .created: "author:\(login)"
             case .assigned: "assignee:\(login)"
             case .mentioned: "mentions:\(login)"
@@ -46,7 +49,7 @@ struct PullRequestsListView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit {
-                            Task { await loadPullRequests() }
+                            Task { await loadPullRequests(bypassCache: true) }
                         }
                 }
                 .padding(.horizontal, 14)
@@ -65,9 +68,9 @@ struct PullRequestsListView: View {
                         .frame(maxWidth: .infinity)
                 } else if pullRequests.isEmpty {
                     ContentUnavailableView(
-                        "No Pull Requests",
+                        "No pull requests found",
                         systemImage: "arrow.triangle.pull",
-                        description: Text(errorMessage ?? "No pull requests match the active filters for @\(login).")
+                        description: Text(errorMessage ?? "Use fewer filters or reset all filters.")
                     )
                     .padding(.top, 60)
                 } else {
@@ -94,7 +97,7 @@ struct PullRequestsListView: View {
                 }
             }
             .refreshable {
-                await loadPullRequests()
+                await loadPullRequests(bypassCache: true)
             }
         }
         .background(PrimerPalette.canvasPrimary)
@@ -102,21 +105,33 @@ struct PullRequestsListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                LiquidGlassIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Filter Search", size: 40) {
+            ToolbarItem(placement: .topBarTrailing) {
+                NativeToolbarIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Filter Search") {
                     withAnimation(FluidMotion.snappy) {
                         showSearchField.toggle()
                     }
                 }
             }
         }
-        .task(id: "\(stateFilter)-\(roleFilter.rawValue)-\(visibilityFilter)") {
-            await loadPullRequests()
+        .onAppear {
+            guard !didApplyPreset else { return }
+            didApplyPreset = true
+            if repoScope != nil {
+                roleFilter = .all
+            } else if let preset = filterPreset {
+                switch preset {
+                case "reviewRequested": roleFilter = .reviewRequested
+                case "assigned": roleFilter = .assigned
+                case "created": roleFilter = .created
+                default: break
+                }
+            }
+        }
+        .task(id: "\(stateFilter)-\(roleFilter.rawValue)-\(visibilityFilter)-\(repoScope ?? "")") {
+            await loadPullRequests(bypassCache: false)
         }
     }
 
@@ -137,18 +152,20 @@ struct PullRequestsListView: View {
                             Button(role.rawValue) { roleFilter = role }
                         }
                     } label: {
-                        filterLabel(roleFilter.rawValue, active: true)
+                        filterLabel(roleFilter == .all ? "Author" : roleFilter.rawValue, active: roleFilter != .all)
                     }
 
-                    Menu {
-                        Button("All") { visibilityFilter = "all" }
-                        Button("Public") { visibilityFilter = "public" }
-                        Button("Private") { visibilityFilter = "private" }
-                    } label: {
-                        filterLabel(visibilityFilter == "all" ? "Visibility" : visibilityFilter.capitalized, active: visibilityFilter != "all")
+                    if repoScope == nil {
+                        Menu {
+                            Button("All") { visibilityFilter = "all" }
+                            Button("Public") { visibilityFilter = "public" }
+                            Button("Private") { visibilityFilter = "private" }
+                        } label: {
+                            filterLabel(visibilityFilter == "all" ? "Visibility" : visibilityFilter.capitalized, active: visibilityFilter != "all")
+                        }
+                    } else if let repoScope {
+                        filterLabel(repoScope, active: true)
                     }
-
-                    LiquidGlassFilterPill(title: "Organization", isActive: false, hasDropdown: true) {}
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -235,20 +252,29 @@ struct PullRequestsListView: View {
         }
     }
 
-    private func loadPullRequests() async {
+    private func loadPullRequests(bypassCache: Bool) async {
         isLoading = true
-        var q = "is:pr \(roleFilter.qualifier(for: login))"
+        var q = "is:pr"
+        if let repoScope, !repoScope.isEmpty {
+            q += " repo:\(repoScope)"
+        }
+        let roleQual = roleFilter.qualifier(for: login)
+        if !roleQual.isEmpty {
+            q += " \(roleQual)"
+        } else if repoScope == nil && !login.isEmpty {
+            q += " involves:\(login)"
+        }
         if stateFilter != "all" {
             q += " is:\(stateFilter)"
         }
-        if visibilityFilter != "all" {
+        if visibilityFilter != "all" && repoScope == nil {
             q += " is:\(visibilityFilter)"
         }
         if !searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             q += " \(searchKeyword)"
         }
         do {
-            pullRequests = try await GitHubAPIClient.shared.searchPullRequests(query: q)
+            pullRequests = try await GitHubAPIClient.shared.searchPullRequests(query: q, bypassCache: bypassCache)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

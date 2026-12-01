@@ -47,13 +47,11 @@ struct StarredRepositoriesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                LiquidGlassIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Search Starred", size: 40) {
+            ToolbarItem(placement: .topBarTrailing) {
+                NativeToolbarIconButton(systemImage: "magnifyingglass", accessibilityTitle: "Search Starred") {
                     withAnimation(FluidMotion.snappy) { showSearch.toggle() }
                 }
             }
@@ -64,10 +62,10 @@ struct StarredRepositoriesView: View {
             }
         }
         .refreshable {
-            await loadStarred()
+            await loadStarred(bypassCache: true)
         }
         .task {
-            await loadStarred()
+            await loadStarred(bypassCache: false)
         }
     }
 
@@ -228,10 +226,10 @@ struct StarredRepositoriesView: View {
         }
     }
 
-    private func loadStarred() async {
+    private func loadStarred(bypassCache: Bool) async {
         isLoading = true
         async let listsTask = GitHubAPIClient.shared.fetchUserLists(login: login)
-        async let reposTask = (try? GitHubAPIClient.shared.fetchStarredRepositories(login: login)) ?? []
+        async let reposTask = (try? GitHubAPIClient.shared.fetchStarredRepositories(login: login, bypassCache: bypassCache)) ?? []
         self.lists = await listsTask
         self.starredRepos = await reposTask
         isLoading = false

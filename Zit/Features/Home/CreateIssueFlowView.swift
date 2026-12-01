@@ -103,9 +103,13 @@ struct CreateIssueFlowView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    LiquidGlassIconButton(systemImage: "xmark", accessibilityTitle: "Close", size: 38) {
+                    Button {
                         dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
                     }
+                    .accessibilityLabel("Close")
                 }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {

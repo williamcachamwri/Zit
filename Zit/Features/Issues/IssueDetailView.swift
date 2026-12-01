@@ -1,9 +1,7 @@
 import SwiftUI
 
-/// Exact match to Screenshots #12 & #16 (`Issue Detail`: header, `⊙ Open` pill, author + Markdown body,
-/// reaction button `😊`, full `LabeledEvent` / `CrossReferencedEvent` / `Comment` timeline, and floating
-/// `[ 💬 Comment ]` + `[ ⓘ ]` Liquid Glass cluster).
 struct IssueDetailView: View {
+    @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
 
     let owner: String
@@ -59,7 +57,6 @@ struct IssueDetailView: View {
 
                         Divider().background(PrimerPalette.hairline)
 
-                        // Issue Body & Reactions (Screenshot #12 & #16)
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(spacing: 12) {
                                 AsyncImage(url: issue.authorAvatarURL) { phase in
@@ -128,7 +125,7 @@ struct IssueDetailView: View {
             }
             .background(PrimerPalette.canvasPrimary)
             .refreshable {
-                await loadIssue()
+                await loadIssue(bypassCache: true)
             }
 
             if issue != nil {
@@ -143,10 +140,8 @@ struct IssueDetailView: View {
         .navigationBarBackButtonHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                LiquidGlassIconButton(systemImage: "chevron.left", accessibilityTitle: "Back", size: 40) {
-                    dismiss()
-                }
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
@@ -159,14 +154,11 @@ struct IssueDetailView: View {
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 if let url = URL(string: "https://github.com/\(owner)/\(repo)/issues/\(number)") {
                     ShareLink(item: url) {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(PrimerPalette.fgDefault)
-                            .frame(width: 40, height: 40)
-                            .glassEffect(.regular.interactive(), in: .circle)
                     }
                 }
             }
@@ -186,18 +178,31 @@ struct IssueDetailView: View {
                 )
             }
         }
-        .task {
-            await loadIssue()
+        .task(id: "\(owner)/\(repo)#\(number)") {
+            await loadIssue(bypassCache: false)
         }
     }
 
-    private func loadIssue() async {
+    private func loadIssue(bypassCache: Bool) async {
         isLoading = true
         do {
-            let res = try await GitHubAPIClient.shared.fetchIssueDetail(owner: owner, name: repo, number: number)
+            let res = try await GitHubAPIClient.shared.fetchIssueDetail(owner: owner, name: repo, number: number, bypassCache: bypassCache)
             self.issue = res.issue
             self.timeline = res.timeline
             self.errorMessage = nil
+            sessionStore.recordRecentItem(
+                RecentActivityItem(
+                    id: "\(owner)/\(repo)#\(number)",
+                    kind: res.issue.state == "CLOSED" ? .issueClosed : .issueOpen,
+                    owner: owner,
+                    repo: repo,
+                    number: number,
+                    title: res.issue.title,
+                    subtitle: nil,
+                    commentCount: res.issue.commentCount,
+                    updatedAt: .now
+                )
+            )
         } catch {
             self.errorMessage = error.localizedDescription
         }
