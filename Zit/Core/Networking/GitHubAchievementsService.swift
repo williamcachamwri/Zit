@@ -60,54 +60,16 @@ nonisolated struct GitHubAchievementsService: Sendable {
         request.setValue("text/html, */*; q=0.01", forHTTPHeaderField: "Accept")
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
 
-        async let detailTask = try? session.data(for: request)
-        async let hiResURLTask = fetchHighResolutionBadgeURL(encLogin: encLogin, encSlug: encSlug)
-
-        guard let (data, response) = await detailTask,
+        guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8) else {
             return nil
         }
 
-        var snapshot = Self.parseAchievementDetailHTML(html, login: login)
-        if let hiRes = await hiResURLTask {
-            var mergedURLs = snapshot.tierImageURLs
-            mergedURLs.append(hiRes)
-            snapshot = AchievementDetailSnapshot(
-                descriptionText: snapshot.descriptionText,
-                unlockedDateLabel: snapshot.unlockedDateLabel,
-                tierCount: snapshot.tierCount,
-                tierImageURLs: mergedURLs,
-                events: snapshot.events
-            )
-        }
-        return snapshot
-    }
-
-    private func fetchHighResolutionBadgeURL(encLogin: String, encSlug: String) async -> URL? {
-        guard let pageURL = URL(string: "https://github.com/\(encLogin)?achievement=\(encSlug)&tab=achievements") else {
-            return nil
-        }
-        var req = URLRequest(url: pageURL)
-        req.setValue("text/html", forHTTPHeaderField: "Accept")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        guard let (data, _) = try? await session.data(for: req),
-              let html = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        // Extract `<meta property="og:image" content="https://github.githubassets.com/assets/pair-extraordinaire-default-2486837ff754.png" />` (512x512!)
-        let ns = html as NSString
-        let headRange = NSRange(location: 0, length: min(ns.length, 40_000))
-        if let regex = try? NSRegularExpression(pattern: #"<meta[^>]+property="og:image"[^>]+content="([^"]+)""#, options: [.caseInsensitive]),
-           let m = regex.firstMatch(in: html, range: headRange),
-           m.numberOfRanges > 1 {
-            let raw = ns.substring(with: m.range(at: 1))
-            if raw.contains("githubassets.com/assets/") {
-                return URL(string: raw)
-            }
-        }
-        return nil
+        // Always use the transparent circular `tier-badge` PNG (`296x296`, e.g. `pair-extraordinaire-default-579438a20e01.png`),
+        // NEVER `og:image` (which is a rectangular social preview card with opaque corners!).
+        return Self.parseAchievementDetailHTML(html, login: login)
     }
 
     /// Parses ALL achievement unlock timeline entries — including `Pair Extraordinaire` where `<span>` contains
@@ -116,12 +78,16 @@ nonisolated struct GitHubAchievementsService: Sendable {
         let ns = html as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
 
-        // 1. Tier badge URLs (`class="tier-badge..."`)
+        // 1. Tier badge URLs (`class="tier-badge..."`) — keep `-default-` Tier-1 full-color URL first (`GitHub.app` parity)
         var tierURLs: [URL] = []
         let tierImgRegex = try? NSRegularExpression(pattern: #"<img[^>]+src="([^"]+)"[^>]*class="[^"]*tier-badge"#)
         for m in (tierImgRegex?.matches(in: html, range: fullRange) ?? []) where m.numberOfRanges > 1 {
             if let u = URL(string: ns.substring(with: m.range(at: 1))), !tierURLs.contains(u) {
-                tierURLs.append(u)
+                if u.absoluteString.contains("-default-") {
+                    tierURLs.insert(u, at: 0)
+                } else {
+                    tierURLs.append(u)
+                }
             }
         }
 
@@ -130,7 +96,22 @@ nonisolated struct GitHubAchievementsService: Sendable {
         let descRegex = try? NSRegularExpression(pattern: #"</h3>[\s\S]{0,400}?<div[^>]*class="mt-1"[^>]*>([\s\S]*?)</div>"#)
         if let dm = descRegex?.firstMatch(in: html, range: fullRange), dm.numberOfRanges > 1 {
             let cleaned = stripHTML(ns.substring(with: dm.range(at: 1)))
-            if !cleaned.isEmpty { descText = cleaned }
+            if !cleaned.isEmpty {
+                // GitHub Web returns playful slogans ("You want it? You merge it.", "Gitty up!") on YOLO/Quickdraw,
+                // whereas Official `GitHub.app` (`AchievementDetailFragment.localizedDescription`) uses `@login <criteria>`.
+                if !cleaned.contains("@"),
+                   let titleMatch = (try? NSRegularExpression(pattern: #"<h3>\s*([^<]+?)\s*</h3>"#))?.firstMatch(in: html, range: fullRange),
+                   titleMatch.numberOfRanges > 1 {
+                    let badgeTitle = stripHTML(ns.substring(with: titleMatch.range(at: 1)))
+                    if let def = GitHubAchievement.officialCatalogDefinitions.first(where: { $0.name.caseInsensitiveCompare(badgeTitle) == .orderedSame }) {
+                        descText = "@\(login) \(def.criteria)"
+                    } else {
+                        descText = cleaned
+                    }
+                } else {
+                    descText = cleaned
+                }
+            }
         }
 
         var detailTier: Int?
@@ -145,10 +126,14 @@ nonisolated struct GitHubAchievementsService: Sendable {
         if let tm = dtRegex?.firstMatch(in: html, range: fullRange), tm.numberOfRanges > 1 {
             let iso = ns.substring(with: tm.range(at: 1))
             if let date = RelativeTimeFormatter.parseISO8601(iso) {
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = TimeZone(secondsFromGMT: 0)!
+                let unlockYear = cal.component(.year, from: date)
+                let currentYear = cal.component(.year, from: Date())
                 let df = DateFormatter()
                 df.locale = Locale(identifier: "en_US_POSIX")
                 df.timeZone = TimeZone(secondsFromGMT: 0)
-                df.dateFormat = "MMM d"
+                df.dateFormat = (unlockYear == currentYear) ? "MMM d" : "MMM d, yyyy"
                 unlockedLabel = "Unlocked \(df.string(from: date))"
             }
         }
@@ -349,7 +334,7 @@ nonisolated struct GitHubAchievementsService: Sendable {
                     slug: slug,
                     name: titleRaw,
                     tierCount: tier,
-                    badgeImageURL: URL(string: imgRaw),
+                    badgeImageURL: GitHubAchievement.canonicalTier1BadgeURL(for: slug, scrapedURL: URL(string: imgRaw)),
                     summary: "@\(login) \(criteriaSuffix)",
                     unlockedContext: "@\(login)",
                     unlockedURL: URL(string: "https://github.com/\(login)?achievement=\(slug)&tab=achievements")

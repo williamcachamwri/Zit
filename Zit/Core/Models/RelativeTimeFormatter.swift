@@ -22,15 +22,15 @@ enum RelativeTimeFormatter {
         let seconds = max(0, Int(now.timeIntervalSince(date)))
         if seconds < 60 { return "just now" }
         let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) \(minutes == 1 ? "minute" : "minutes") ago" }
+        if minutes < 60 { return minutes == 1 ? "a minute ago" : "\(minutes) minutes ago" }
         let hours = minutes / 60
-        if hours < 24 { return "\(hours) \(hours == 1 ? "hour" : "hours") ago" }
+        if hours < 24 { return hours == 1 ? "an hour ago" : "\(hours) hours ago" }
         let days = hours / 24
-        if days < 30 { return "\(days) \(days == 1 ? "day" : "days") ago" }
+        if days < 30 { return days == 1 ? "a day ago" : "\(days) days ago" }
         let months = days / 30
-        if months < 12 { return "\(months) \(months == 1 ? "month" : "months") ago" }
+        if months < 12 { return months == 1 ? "a month ago" : "\(months) months ago" }
         let years = max(1, days / 365)
-        return "\(years) \(years == 1 ? "year" : "years") ago"
+        return years == 1 ? "a year ago" : "\(years) years ago"
     }
 
     nonisolated static func durationString(seconds: Int?) -> String {

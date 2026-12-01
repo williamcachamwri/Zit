@@ -2,6 +2,52 @@ import Foundation
 import OSLog
 import SwiftUI
 
+nonisolated enum MyWorkItemKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case issues
+    case pullRequests
+    case discussions
+    case projects
+    case topRepositories
+    case organizations
+    case starred
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .issues: "Issues"
+        case .pullRequests: "Pull Requests"
+        case .discussions: "Discussions"
+        case .projects: "Projects"
+        case .topRepositories: "Top Repositories"
+        case .organizations: "Organizations"
+        case .starred: "Starred"
+        }
+    }
+
+    var octicon: String {
+        switch self {
+        case .issues: "issue-opened"
+        case .pullRequests: "git-pull-request"
+        case .discussions: "comment-discussion"
+        case .projects: "table"
+        case .topRepositories: "repo"
+        case .organizations: "organization"
+        case .starred: "star-fill"
+        }
+    }
+}
+
+nonisolated struct MyWorkPreference: Identifiable, Codable, Hashable, Sendable {
+    var id: String { kind.rawValue }
+    let kind: MyWorkItemKind
+    var isEnabled: Bool
+
+    static let defaultPreferences: [MyWorkPreference] = MyWorkItemKind.allCases.map {
+        MyWorkPreference(kind: $0, isEnabled: true)
+    }
+}
+
 @Observable
 final class SessionStore {
     private let activeLoginDefaultsKey = "com.zit.github.activeLogin"
@@ -9,6 +55,7 @@ final class SessionStore {
     private let enterpriseURLPrefixKey = "com.zit.github.enterpriseURL."
     private let appLockEnabledDefaultsKey = "com.zit.github.appLockEnabled"
     private let favoriteReposDefaultsKey = "com.zit.github.favoriteRepos"
+    private let myWorkDefaultsKey = "com.zit.github.myWorkPreferences"
     private let shortcutsDefaultsKey = "com.zit.github.homeShortcuts"
     private let recentsDefaultsKey = "com.zit.github.recentActivityItems"
     private let savedNotificationsKey = "com.zit.github.savedNotifications"
@@ -29,6 +76,13 @@ final class SessionStore {
     }
     var favoriteRepoFullNames: [String] {
         didSet { UserDefaults.standard.set(favoriteRepoFullNames, forKey: favoriteReposDefaultsKey) }
+    }
+    var myWorkPreferences: [MyWorkPreference] {
+        didSet {
+            if let data = try? JSONEncoder().encode(myWorkPreferences) {
+                UserDefaults.standard.set(data, forKey: myWorkDefaultsKey)
+            }
+        }
     }
     var homeShortcuts: [HomeShortcutItem] {
         didSet {
@@ -71,6 +125,19 @@ final class SessionStore {
         self.savedNotificationIDs = Set(UserDefaults.standard.stringArray(forKey: savedNotificationsKey) ?? [])
         self.doneNotificationIDs = Set(UserDefaults.standard.stringArray(forKey: doneNotificationsKey) ?? [])
         self.dismissedCopilotDesktopPromo = UserDefaults.standard.bool(forKey: copilotPromoDismissedKey)
+
+        if let mwData = UserDefaults.standard.data(forKey: myWorkDefaultsKey),
+           let decodedMW = try? JSONDecoder().decode([MyWorkPreference].self, from: mwData),
+           !decodedMW.isEmpty {
+            var merged = decodedMW
+            let existingKinds = Set(merged.map(\.kind))
+            for k in MyWorkItemKind.allCases where !existingKinds.contains(k) {
+                merged.append(MyWorkPreference(kind: k, isEnabled: true))
+            }
+            self.myWorkPreferences = merged
+        } else {
+            self.myWorkPreferences = MyWorkPreference.defaultPreferences
+        }
 
         if let scData = UserDefaults.standard.data(forKey: shortcutsDefaultsKey),
            let decodedSC = try? JSONDecoder().decode([HomeShortcutItem].self, from: scData) {
@@ -309,8 +376,23 @@ final class SessionStore {
     }
 
     func recordRecentItem(_ item: RecentActivityItem) {
-        recentActivityItems.removeAll { $0.id == item.id }
-        recentActivityItems.insert(item, at: 0)
+        if let existing = recentActivityItems.first(where: { $0.id == item.id }) {
+            let preserved = RecentActivityItem(
+                id: item.id,
+                kind: item.kind,
+                owner: item.owner,
+                repo: item.repo,
+                number: item.number,
+                title: item.title,
+                subtitle: existing.subtitle ?? item.subtitle,
+                commentCount: max(existing.commentCount, item.commentCount),
+                updatedAt: existing.updatedAt
+            )
+            recentActivityItems.removeAll { $0.id == item.id }
+            recentActivityItems.insert(preserved, at: 0)
+        } else {
+            recentActivityItems.insert(item, at: 0)
+        }
         if recentActivityItems.count > 25 {
             recentActivityItems = Array(recentActivityItems.prefix(25))
         }

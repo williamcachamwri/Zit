@@ -66,6 +66,63 @@ nonisolated struct CrossReferenceTarget: Identifiable, Codable, Hashable, Sendab
     let isDraft: Bool
 }
 
+nonisolated struct GitHubActorChip: Identifiable, Codable, Hashable, Sendable {
+    var id: String { login }
+    let login: String
+    let avatarURL: URL?
+}
+
+nonisolated struct PullRequestReviewerItem: Identifiable, Codable, Hashable, Sendable {
+    enum State: String, Codable, Hashable, Sendable {
+        case approved = "APPROVED"
+        case changesRequested = "CHANGES_REQUESTED"
+        case commented = "COMMENTED"
+        case dismissed = "DISMISSED"
+        case awaitingReview = "AWAITING"
+    }
+
+    var id: String { "\(login)-\(isTeam)" }
+    let login: String
+    let avatarURL: URL?
+    var isTeam: Bool = false
+    var authorAssociation: String = "NONE"
+    var state: State
+    var submittedAt: Date? = nil
+}
+
+nonisolated struct PullRequestReviewCommentItem: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let databaseID: Int?
+    let authorLogin: String
+    let authorAvatarURL: URL?
+    let authorAssociation: String
+    var bodyMarkdown: String
+    var bodyHTML: String? = nil
+    let diffHunk: String
+    let createdAt: Date?
+    var wasEdited: Bool = false
+    var reactions: [ReactionSummary] = []
+    var viewerCanUpdate: Bool = false
+    var viewerCanDelete: Bool = false
+}
+
+nonisolated struct PullRequestReviewThreadItem: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let path: String
+    let line: Int?
+    var isResolved: Bool
+    var isOutdated: Bool
+    var comments: [PullRequestReviewCommentItem]
+
+    var createdAt: Date? {
+        comments.first?.createdAt
+    }
+
+    var diffHunkPreview: String {
+        comments.first?.diffHunk ?? ""
+    }
+}
+
 nonisolated struct GitHubIssueSummary: Identifiable, Codable, Hashable, Sendable {
     var id: String { "\(repoOwner)/\(repoName)#\(number)" }
     let nodeID: String?
@@ -75,19 +132,29 @@ nonisolated struct GitHubIssueSummary: Identifiable, Codable, Hashable, Sendable
     let number: Int
     var title: String
     var state: String // OPEN, CLOSED
-    let stateReason: String?
+    var stateReason: String?
     let authorLogin: String
     let authorAvatarURL: URL?
     let authorAssociation: String
     var bodyMarkdown: String
     var bodyHTML: String? = nil
-    let labels: [GitHubLabel]
+    var labels: [GitHubLabel]
     let commentCount: Int
     let createdAt: Date?
     let updatedAt: Date?
     var reactions: [ReactionSummary]
     var linkedPullRequests: [CrossReferenceTarget] = []
     var viewerCanUpdate: Bool = false
+    var viewerHasWriteAccess: Bool = false
+    var assignees: [GitHubActorChip] = []
+    var milestoneTitle: String? = nil
+    var projectTitles: [String] = []
+    var viewerSubscription: String = "UNSUBSCRIBED"
+    var isLocked: Bool = false
+    var wasEdited: Bool = false
+    var totalTimelineCount: Int = 0
+    var timelineStartCursor: String? = nil
+    var timelineHasPreviousPage: Bool = false
 }
 
 nonisolated struct GitHubPullRequestSummary: Identifiable, Codable, Hashable, Sendable {
@@ -100,7 +167,7 @@ nonisolated struct GitHubPullRequestSummary: Identifiable, Codable, Hashable, Se
     let number: Int
     var title: String
     var state: String // OPEN, CLOSED, MERGED
-    let isDraft: Bool
+    var isDraft: Bool
     let authorLogin: String
     let authorAvatarURL: URL?
     let authorAssociation: String
@@ -109,7 +176,7 @@ nonisolated struct GitHubPullRequestSummary: Identifiable, Codable, Hashable, Se
     let baseRefName: String
     let headRefName: String
     let headOwnerLogin: String?
-    let labels: [GitHubLabel]
+    var labels: [GitHubLabel]
     let commentCount: Int
     let changedFiles: Int
     let additions: Int
@@ -125,6 +192,26 @@ nonisolated struct GitHubPullRequestSummary: Identifiable, Codable, Hashable, Se
     var reactions: [ReactionSummary]
     var closingIssues: [CrossReferenceTarget] = []
     var viewerCanUpdate: Bool = false
+    var headSHA: String? = nil
+    var lastCommitAt: Date? = nil
+    var viewerHasWriteAccess: Bool? = nil
+    var viewerCanRequestReview: Bool = false
+    var viewerCanMergeAsAdmin: Bool = false
+    var mergeCommitAllowed: Bool = true
+    var squashMergeAllowed: Bool = true
+    var rebaseMergeAllowed: Bool = true
+    var reviewers: [PullRequestReviewerItem] = []
+    var assignees: [GitHubActorChip] = []
+    var milestoneTitle: String? = nil
+    var projectTitles: [String] = []
+    var viewerSubscription: String = "UNSUBSCRIBED"
+    var isLocked: Bool = false
+    var wasEdited: Bool = false
+    var reviewThreads: [PullRequestReviewThreadItem] = []
+    var viewedFilePaths: Set<String> = []
+    var totalTimelineCount: Int = 0
+    var timelineStartCursor: String? = nil
+    var timelineHasPreviousPage: Bool = false
 }
 
 nonisolated struct GitHubCheckRun: Identifiable, Codable, Hashable, Sendable {
@@ -136,6 +223,7 @@ nonisolated struct GitHubCheckRun: Identifiable, Codable, Hashable, Sendable {
     let conclusion: String?
     let detailsURL: URL?
     let durationSeconds: Int?
+    var isRequired: Bool = false
     var steps: [WorkflowStepItem] = []
 }
 
@@ -150,6 +238,7 @@ nonisolated enum TimelineEventPayload: Hashable, Sendable {
         body: String,
         bodyHTML: String? = nil,
         createdAt: Date?,
+        wasEdited: Bool = false,
         reactions: [ReactionSummary],
         viewerCanUpdate: Bool = false,
         viewerCanDelete: Bool = false
@@ -172,8 +261,23 @@ nonisolated enum TimelineEventPayload: Hashable, Sendable {
     case connectedReference(actor: String, target: CrossReferenceTarget, isUnlinked: Bool, createdAt: Date?)
     case referencedByCommit(actor: String, commitSHA: String, repoFullName: String, createdAt: Date?)
     case assigned(actor: String, assignee: String, isUnassigned: Bool, createdAt: Date?)
+    case reviewRequested(actor: String, reviewer: String, isRemoved: Bool = false, createdAt: Date?)
+    case reviewDismissed(actor: String, reviewAuthor: String, createdAt: Date?)
+    case readyForReview(actor: String, isConvertToDraft: Bool = false, createdAt: Date?)
     case stateChange(actor: String, action: String, createdAt: Date?)
-    case review(author: String, avatarURL: URL?, state: String, body: String, bodyHTML: String? = nil, createdAt: Date?)
+    case review(
+        nodeID: String? = nil,
+        author: String,
+        avatarURL: URL?,
+        association: String = "NONE",
+        state: String,
+        body: String,
+        bodyHTML: String? = nil,
+        createdAt: Date?,
+        wasEdited: Bool = false,
+        reactions: [ReactionSummary] = []
+    )
+    case reviewThread(PullRequestReviewThreadItem)
 }
 
 nonisolated struct TimelineItem: Identifiable, Hashable, Sendable {

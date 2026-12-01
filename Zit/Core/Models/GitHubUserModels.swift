@@ -7,6 +7,16 @@ nonisolated struct GitHubUserStatus: Codable, Hashable, Sendable {
     var emojiHTML: String? = nil
 
     var displayEmoji: String? {
+        if let raw = emoji?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            if !raw.hasPrefix(":") {
+                return raw
+            }
+            if let mapped = Self.shortcodeMap[raw.lowercased()] {
+                return mapped
+            }
+            // Custom GitHub non-Unicode shortcodes (e.g. `:dependabot:`) render literally in `GitHub.app` (`Ảnh 7`)
+            return raw
+        }
         if let html = emojiHTML {
             let stripped = html
                 .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
@@ -15,13 +25,7 @@ nonisolated struct GitHubUserStatus: Codable, Hashable, Sendable {
                 return stripped
             }
         }
-        guard let raw = emoji?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        if !raw.hasPrefix(":") {
-            return raw
-        }
-        return Self.shortcodeMap[raw.lowercased()] ?? "💬"
+        return nil
     }
 
     var hasContent: Bool {
@@ -37,19 +41,37 @@ nonisolated struct GitHubUserStatus: Codable, Hashable, Sendable {
         ":face_with_thermometer:": "🤒",
         ":house:": "🏠",
         ":thought_balloon:": "💭",
+        ":speech_balloon:": "💬",
         ":sparkles:": "✨",
         ":fire:": "🔥",
         ":zap:": "⚡️",
         ":computer:": "💻",
+        ":laptop:": "💻",
         ":coffee:": "☕️",
         ":sleeping:": "😴",
+        ":zzz:": "💤",
         ":ship:": "🚢",
         ":bug:": "🐛",
         ":headphones:": "🎧",
         ":books:": "📚",
         ":construction:": "🚧",
         ":heart:": "❤️",
-        ":octocat:": "🐙",
+        ":100:": "💯",
+        ":tada:": "🎉",
+        ":eyes:": "👀",
+        ":wave:": "👋",
+        ":pray:": "🙏",
+        ":bulb:": "💡",
+        ":wrench:": "🔧",
+        ":hammer_and_wrench:": "🛠️",
+        ":package:": "📦",
+        ":memo:": "📝",
+        ":art:": "🎨",
+        ":globe_with_meridians:": "🌐",
+        ":sunny:": "☀️",
+        ":moon:": "🌙",
+        ":star:": "⭐️",
+        ":white_check_mark:": "✅",
     ]
 }
 

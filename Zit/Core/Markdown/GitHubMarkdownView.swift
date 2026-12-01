@@ -18,9 +18,11 @@ struct GitHubMarkdownView: View {
     var collapseButtonLabel: String = "Read more"
     var collapseButtonIcon: String = "arrow.down"
     var collapseTrailingChevron: Bool = false
+    var fadeColor: Color = PrimerPalette.canvasElevated
     var horizontalPadding: CGFloat = 0
     var baseRawURLString: String? = nil
     var knownReferences: [CrossReferenceTarget] = []
+    var onCollapsedStateChange: ((Bool) -> Void)? = nil
     var onOpenRoute: ((ZitRoute) -> Void)? = nil
 
     @State private var isExpanded: Bool = false
@@ -60,8 +62,20 @@ struct GitHubMarkdownView: View {
                     }
                 }
             }
+            .onAppear {
+                onCollapsedStateChange?(shouldCollapse)
+            }
+            .onChange(of: shouldCollapse) { _, collapsed in
+                onCollapsedStateChange?(collapsed)
+            }
         } else {
             nativeFallbackBody
+                .onAppear {
+                    onCollapsedStateChange?(shouldCollapse)
+                }
+                .onChange(of: shouldCollapse) { _, collapsed in
+                    onCollapsedStateChange?(collapsed)
+                }
         }
     }
 
@@ -69,9 +83,9 @@ struct GitHubMarkdownView: View {
         ZStack(alignment: .bottom) {
             LinearGradient(
                 colors: [
-                    PrimerPalette.canvasPrimary.opacity(0.0),
-                    PrimerPalette.canvasPrimary.opacity(0.88),
-                    PrimerPalette.canvasPrimary,
+                    fadeColor.opacity(0.0),
+                    fadeColor.opacity(0.86),
+                    fadeColor,
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -910,11 +924,13 @@ struct NativeGitHubReadmeWebView: View {
               const text = (a.textContent || '').trim();
               const cleanText = text.endsWith('/') ? text.slice(0, -1) : text;
               const cleanHref = href.endsWith('/') ? href.slice(0, -1) : href;
-              const isAutoRef = a.classList.contains('issue-link')
-                || a.hasAttribute('data-hovercard-type')
-                || /^([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)?#\\d+$/.test(text)
-                || cleanText === cleanHref;
-              if (!isAutoRef) return;
+              const isBareURL = cleanText === cleanHref || text.startsWith('http://') || text.startsWith('https://');
+              const isShorthandRef = /^([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)?#\\d+$/.test(text);
+              if (isShorthandRef) {
+                a.classList.add('issue-link');
+                return;
+              }
+              if (!isBareURL) return;
 
               const key = `${refOwner.toLowerCase()}/${refRepo.toLowerCase()}#${num}`;
               const meta = knownRefs[key];

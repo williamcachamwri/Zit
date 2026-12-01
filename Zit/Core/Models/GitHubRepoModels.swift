@@ -209,6 +209,8 @@ nonisolated struct RepositoryWorkflowDefinition: Identifiable, Codable, Hashable
     let path: String // e.g. ".github/workflows/ci.yml"
     let state: String // "active", "disabled_manually", "disabled_inactivity"
     let htmlURL: URL?
+    var latestRunAt: Date? = nil
+    var totalRunsCount: Int? = nil
 
     var isEnabled: Bool {
         state.lowercased() == "active"
@@ -306,6 +308,8 @@ nonisolated struct WorkflowStepItem: Identifiable, Codable, Hashable, Sendable {
     let status: String
     let conclusion: String?
     let durationSeconds: Int?
+    var startedAt: Date? = nil
+    var completedAt: Date? = nil
 }
 
 nonisolated struct WorkflowJobItem: Identifiable, Codable, Hashable, Sendable {
@@ -348,7 +352,7 @@ nonisolated struct WorkflowJobItem: Identifiable, Codable, Hashable, Sendable {
         case "failure", "timed_out", "startup_failure", "action_required":
             if let durText { "Failed after \(durText)" } else { "Failed" }
         case "success":
-            if let durText { "Succeeded in \(durText)" } else { "Succeeded" }
+            if let durText { "Successful in \(durText)" } else { "Successful" }
         case "cancelled":
             if let durText { "Cancelled after \(durText)" } else { "Cancelled" }
         case "skipped":
@@ -367,6 +371,11 @@ nonisolated struct WorkflowLogLine: Identifiable, Hashable, Sendable {
     let isError: Bool
     let isWarning: Bool
     let isSectionHeader: Bool
+    var isGroupHeader: Bool = false
+    var groupTitle: String? = nil
+    var groupID: Int? = nil
+    var parentGroupID: Int? = nil
+    var isEndGroupDirective: Bool = false
 }
 
 nonisolated enum WorkflowLogProcessor {
@@ -386,11 +395,151 @@ nonisolated enum WorkflowLogProcessor {
         )
     }
 
+    /// Parses leading GitHub Actions ISO8601 timestamp (`2026-11-30T19:42:11.1234567Z `) into `Date` for exact step boundary slicing.
+    private static func parseLeadingISODate(_ rawLine: String) -> Date? {
+        var working = rawLine
+        if working.hasPrefix("\u{FEFF}") {
+            working.removeFirst()
+        }
+        guard working.utf8.count > 20 else { return nil }
+        let prefix40 = String(working.prefix(40))
+        guard let spaceIdx = prefix40.firstIndex(of: " ") else { return nil }
+        let token = String(prefix40[..<spaceIdx])
+        guard token.contains("T"), token.hasSuffix("Z") else { return nil }
+        return RelativeTimeFormatter.parseISO8601(token)
+    }
+
+    /// Slices the exact raw log lines belonging to a single `WorkflowStepItem` (`Ảnh 6` `1 ▸ Run set -euo pipefail`, `8 Localization verify passed.`).
+    /// Uses step `startedAt`..`completedAt` ISO8601 timestamps combined with `##[group]` boundaries so steps whose YAML `name:`
+    /// differs from their `run:` script (e.g. `Verify localization catalogs` or `Verify app bundle`) NEVER fall back to `Set up job`!
+    static func extractStepSlice(
+        from rawJobLogs: String,
+        step: WorkflowStepItem,
+        allSteps: [WorkflowStepItem]
+    ) -> String {
+        guard !rawJobLogs.isEmpty else { return "" }
+        let rawLines = rawJobLogs.components(separatedBy: .newlines)
+        guard !rawLines.isEmpty else { return rawJobLogs }
+
+        // 1. Primary strategy: timestamp window `[lowerBound, upperBound]` from step metadata + adjacent steps
+        if let stepStart = step.startedAt {
+            let sortedSteps = allSteps.sorted { $0.number < $1.number }
+            let stepPos = sortedSteps.firstIndex(where: { $0.number == step.number })
+            let nextStepStart: Date? = {
+                guard let pos = stepPos else { return nil }
+                for nxt in sortedSteps.dropFirst(pos + 1) {
+                    if let s = nxt.startedAt, s >= stepStart {
+                        return s
+                    }
+                }
+                return nil
+            }()
+            let prevStepEnd: Date? = {
+                guard let pos = stepPos, pos > 0 else { return nil }
+                for prv in sortedSteps[..<pos].reversed() {
+                    if let e = prv.completedAt {
+                        return e
+                    }
+                }
+                return nil
+            }()
+
+            let lower = prevStepEnd.map { max(stepStart.addingTimeInterval(-0.5), $0) } ?? stepStart.addingTimeInterval(-0.5)
+            let rawUpper = step.completedAt?.addingTimeInterval(0.95) ?? nextStepStart ?? .distantFuture
+            let upper = nextStepStart.map { min(rawUpper, $0) } ?? rawUpper
+
+            var firstMatch: Int?
+            var lastMatch: Int?
+            for (idx, line) in rawLines.enumerated() {
+                guard let d = parseLeadingISODate(line) else { continue }
+                if d >= lower && d <= upper {
+                    if firstMatch == nil { firstMatch = idx }
+                    lastMatch = idx
+                } else if firstMatch != nil && d > upper.addingTimeInterval(1.0) {
+                    break
+                }
+            }
+
+            if var sIdx = firstMatch, var eIdx = lastMatch, sIdx <= eIdx {
+                // Snap start forward if the first line is trailing `##[endgroup]` or blank from the previous step,
+                // or snap to `##[group]Run ` within 3 lines when present.
+                while sIdx < eIdx {
+                    let l = rawLines[sIdx]
+                    if l.contains("##[endgroup]") || l.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        sIdx += 1
+                    } else {
+                        break
+                    }
+                }
+                if step.number > 1 && !step.name.lowercased().hasPrefix("complete job") {
+                    for probe in sIdx...min(eIdx, sIdx + 3) {
+                        if rawLines[probe].contains("##[group]Run ") {
+                            sIdx = probe
+                            break
+                        }
+                    }
+                }
+                // Trim trailing next-step `##[group]Run ` if timestamps shared the same second
+                while eIdx > sIdx {
+                    let tailLine = rawLines[eIdx]
+                    if tailLine.contains("##[group]Run ") && eIdx > sIdx + 1 {
+                        eIdx -= 1
+                    } else if tailLine.contains("Cleaning up orphan processes") && !step.name.lowercased().contains("complete") {
+                        eIdx -= 1
+                    } else {
+                        break
+                    }
+                }
+                let sliced = rawLines[sIdx...eIdx].joined(separator: "\n")
+                if !sliced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return sliced
+                }
+            }
+        }
+
+        // 2. Secondary strategy: ordinal `##[group]Run ` / step index matching
+        let needle = step.name.lowercased()
+        if needle == "set up job" {
+            if let secondStepIdx = rawLines.firstIndex(where: { $0.contains("##[group]Run ") }) {
+                return rawLines[0..<secondStepIdx].joined(separator: "\n")
+            }
+        }
+        if let nameIdx = rawLines.firstIndex(where: { line in
+            let l = line.lowercased()
+            return l.contains("##[group]") && l.contains(needle)
+        }) {
+            var endIdx = nameIdx + 1
+            while endIdx < rawLines.count {
+                if endIdx > nameIdx + 2 && rawLines[endIdx].contains("##[group]Run ") {
+                    break
+                }
+                endIdx += 1
+            }
+            return rawLines[nameIdx..<endIdx].joined(separator: "\n")
+        }
+
+        // Match N-th `##[group]Run ` block by step ordinal among user steps (excluding `Set up job` and `Complete job`)
+        let runGroupIndices = rawLines.indices.filter { rawLines[$0].contains("##[group]Run ") }
+        let userSteps = allSteps.filter {
+            let n = $0.name.lowercased()
+            return n != "set up job" && n != "complete job" && !n.hasPrefix("post ")
+        }
+        if let ord = userSteps.firstIndex(where: { $0.number == step.number }),
+           ord < runGroupIndices.count {
+            let start = runGroupIndices[ord]
+            let end = (ord + 1 < runGroupIndices.count) ? runGroupIndices[ord + 1] : rawLines.count
+            return rawLines[start..<end].joined(separator: "\n")
+        }
+
+        return rawJobLogs
+    }
+
     static func parseAllLines(_ raw: String) -> [WorkflowLogLine] {
         guard !raw.isEmpty else { return [] }
         let rawLines = raw.components(separatedBy: .newlines)
         var parsed: [WorkflowLogLine] = []
         parsed.reserveCapacity(rawLines.count)
+        var groupStack: [Int] = []
 
         for (idx, original) in rawLines.enumerated() {
             if idx == rawLines.count - 1 && original.isEmpty { continue }
@@ -415,7 +564,38 @@ nonisolated enum WorkflowLogProcessor {
                 }
             }
 
+            let lineNum = idx + 1
+            let trimmedCmd = working.trimmingCharacters(in: .whitespaces)
+            if trimmedCmd == "##[endgroup]" {
+                _ = groupStack.popLast()
+                parsed.append(
+                    WorkflowLogLine(
+                        id: lineNum,
+                        lineNumber: lineNum,
+                        timestamp: ts,
+                        content: "",
+                        isError: false,
+                        isWarning: false,
+                        isSectionHeader: false,
+                        isEndGroupDirective: true
+                    )
+                )
+                continue
+            }
+
             let lower = working.lowercased()
+            let isExplicitGroup = lower.hasPrefix("##[group]")
+            let activeParentGroup = groupStack.last
+            var extractedGroupTitle: String? = nil
+            var assignedGroupID: Int? = nil
+
+            if isExplicitGroup {
+                let rawTitle = String(working.dropFirst("##[group]".count))
+                extractedGroupTitle = rawTitle
+                assignedGroupID = lineNum
+                groupStack.append(lineNum)
+            }
+
             let hasErrorMarker = lower.contains("##[error]")
                 || lower.hasPrefix("error:")
                 || lower.hasPrefix("fatal:")
@@ -423,7 +603,7 @@ nonisolated enum WorkflowLogProcessor {
                 || working.contains("✗")
                 || working.contains("❌")
             let hasWarningMarker = lower.contains("##[warning]") || lower.hasPrefix("warning:")
-            let isSection = lower.hasPrefix("##[group]") || working.hasPrefix("Run ")
+            let isSection = isExplicitGroup || working.hasPrefix("Run ")
 
             working = working
                 .replacingOccurrences(of: "##[group]", with: "▸ ")
@@ -432,7 +612,6 @@ nonisolated enum WorkflowLogProcessor {
                 .replacingOccurrences(of: "##[warning]", with: "Warning: ")
                 .replacingOccurrences(of: "##[command]", with: "$ ")
 
-            let lineNum = idx + 1
             parsed.append(
                 WorkflowLogLine(
                     id: lineNum,
@@ -441,7 +620,12 @@ nonisolated enum WorkflowLogProcessor {
                     content: working,
                     isError: hasErrorMarker,
                     isWarning: hasWarningMarker,
-                    isSectionHeader: isSection
+                    isSectionHeader: isSection,
+                    isGroupHeader: isExplicitGroup,
+                    groupTitle: extractedGroupTitle,
+                    groupID: assignedGroupID,
+                    parentGroupID: activeParentGroup,
+                    isEndGroupDirective: false
                 )
             )
         }

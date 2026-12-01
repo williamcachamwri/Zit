@@ -33,7 +33,8 @@ nonisolated enum GitHubGraphQLCatalog {
           message
           indicatesLimitedAvailability
         }
-        socialAccounts(first: 10) {
+        twitterUsername
+        socialAccounts(first: 20) {
           nodes {
             provider
             displayName
@@ -322,11 +323,15 @@ nonisolated enum GitHubGraphQLCatalog {
     """
 
     /// Full GraphQL Issue & PullRequest Detail + `closingIssuesReferences` + `closedByPullRequestsReferences`
-    /// + `bodyHTML` + rich `timelineItems` (including `CrossReferencedEvent`, `ConnectedEvent`, `ReferencedEvent`,
-    /// `HeadRefForcePushedEvent` with exact branch & SHAs, and `PullRequestCommit` with real `statusCheckRollup.state`!).
+    /// + `bodyHTML` + `reviews` + `reviewRequests` + `reviewThreads` + `files.viewerViewedState`
+    /// + cursor-paginated `timelineItems(last: 15)` (`Load N more items` parity with `GitHub.app`!).
     static let issueOrPullRequestDetailQuery = """
     query IssueOrPullRequestDetail($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
+        viewerPermission
+        mergeCommitAllowed
+        squashMergeAllowed
+        rebaseMergeAllowed
         owner { __typename login avatarUrl(size: 96) }
         issueOrPullRequest(number: $number) {
           __typename
@@ -340,9 +345,14 @@ nonisolated enum GitHubGraphQLCatalog {
             bodyHTML
             createdAt
             updatedAt
+            lastEditedAt
+            locked
+            viewerSubscription
             viewerCanUpdate
             authorAssociation
             author { login avatarUrl(size: 96) }
+            assignees(first: 15) { nodes { login avatarUrl(size: 96) } }
+            milestone { title }
             labels(first: 25) { nodes { id name color } }
             comments { totalCount }
             reactionGroups { content viewerHasReacted reactors { totalCount } }
@@ -356,7 +366,7 @@ nonisolated enum GitHubGraphQLCatalog {
                 repository { name owner { login } }
               }
             }
-            timelineItems(first: 80, itemTypes: [
+            timelineItems(last: 1, itemTypes: [
               ISSUE_COMMENT,
               RENAMED_TITLE_EVENT,
               LABELED_EVENT,
@@ -370,6 +380,8 @@ nonisolated enum GitHubGraphQLCatalog {
               CLOSED_EVENT,
               REOPENED_EVENT
             ]) {
+              totalCount
+              pageInfo { hasPreviousPage startCursor }
               nodes {
                 __typename
                 ... on IssueComment {
@@ -378,6 +390,7 @@ nonisolated enum GitHubGraphQLCatalog {
                   body
                   bodyHTML
                   createdAt
+                  lastEditedAt
                   authorAssociation
                   viewerCanUpdate
                   viewerCanDelete
@@ -494,12 +507,17 @@ nonisolated enum GitHubGraphQLCatalog {
             state
             isDraft
             merged
+            mergedAt
             body
             bodyHTML
             baseRefName
             headRefName
+            headRefOid
             createdAt
             updatedAt
+            lastEditedAt
+            locked
+            viewerSubscription
             changedFiles
             additions
             deletions
@@ -512,7 +530,66 @@ nonisolated enum GitHubGraphQLCatalog {
             authorAssociation
             author { login avatarUrl(size: 96) }
             headRepositoryOwner { login }
+            assignees(first: 15) { nodes { login avatarUrl(size: 96) } }
+            milestone { title }
             labels(first: 25) { nodes { id name color } }
+            files(first: 100) {
+              nodes {
+                path
+                viewerViewedState
+              }
+            }
+            reviewRequests(first: 15) {
+              nodes {
+                requestedReviewer {
+                  __typename
+                  ... on User { login avatarUrl(size: 96) }
+                  ... on Team { name slug avatarUrl(size: 96) }
+                  ... on Bot { login avatarUrl(size: 96) }
+                }
+              }
+            }
+            latestOpinionatedReviews(first: 15) {
+              nodes {
+                state
+                submittedAt
+                authorAssociation
+                author { login avatarUrl(size: 96) }
+              }
+            }
+            reviews(last: 20) {
+              nodes {
+                state
+                submittedAt
+                authorAssociation
+                author { login avatarUrl(size: 96) }
+              }
+            }
+            reviewThreads(first: 30) {
+              nodes {
+                id
+                isResolved
+                isOutdated
+                path
+                line
+                comments(first: 15) {
+                  nodes {
+                    id
+                    databaseId
+                    body
+                    bodyHTML
+                    diffHunk
+                    createdAt
+                    lastEditedAt
+                    authorAssociation
+                    viewerCanUpdate
+                    viewerCanDelete
+                    author { login avatarUrl(size: 96) }
+                    reactionGroups { content viewerHasReacted reactors { totalCount } }
+                  }
+                }
+              }
+            }
             reactionGroups { content viewerHasReacted reactors { totalCount } }
             closingIssuesReferences(first: 10) {
               nodes {
@@ -528,13 +605,14 @@ nonisolated enum GitHubGraphQLCatalog {
               nodes {
                 commit {
                   oid
+                  committedDate
                   statusCheckRollup {
                     state
                   }
                 }
               }
             }
-            timelineItems(first: 80, itemTypes: [
+            timelineItems(last: 1, itemTypes: [
               ISSUE_COMMENT,
               PULL_REQUEST_COMMIT,
               PULL_REQUEST_REVIEW,
@@ -544,6 +622,11 @@ nonisolated enum GitHubGraphQLCatalog {
               UNLABELED_EVENT,
               ASSIGNED_EVENT,
               UNASSIGNED_EVENT,
+              REVIEW_REQUESTED_EVENT,
+              REVIEW_REQUEST_REMOVED_EVENT,
+              REVIEW_DISMISSED_EVENT,
+              READY_FOR_REVIEW_EVENT,
+              CONVERT_TO_DRAFT_EVENT,
               CROSS_REFERENCED_EVENT,
               CONNECTED_EVENT,
               DISCONNECTED_EVENT,
@@ -552,6 +635,8 @@ nonisolated enum GitHubGraphQLCatalog {
               REOPENED_EVENT,
               MERGED_EVENT
             ]) {
+              totalCount
+              pageInfo { hasPreviousPage startCursor }
               nodes {
                 __typename
                 ... on IssueComment {
@@ -560,6 +645,7 @@ nonisolated enum GitHubGraphQLCatalog {
                   body
                   bodyHTML
                   createdAt
+                  lastEditedAt
                   authorAssociation
                   viewerCanUpdate
                   viewerCanDelete
@@ -583,7 +669,11 @@ nonisolated enum GitHubGraphQLCatalog {
                   body
                   bodyHTML
                   createdAt
+                  submittedAt
+                  lastEditedAt
+                  authorAssociation
                   author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
                 }
                 ... on RenamedTitleEvent {
                   id
@@ -623,6 +713,42 @@ nonisolated enum GitHubGraphQLCatalog {
                   createdAt
                   actor { login }
                   assignee { ... on User { login } ... on Bot { login } }
+                }
+                ... on ReviewRequestedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  requestedReviewer {
+                    ... on User { login }
+                    ... on Team { name slug }
+                    ... on Bot { login }
+                  }
+                }
+                ... on ReviewRequestRemovedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  requestedReviewer {
+                    ... on User { login }
+                    ... on Team { name slug }
+                    ... on Bot { login }
+                  }
+                }
+                ... on ReviewDismissedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  review { author { login } }
+                }
+                ... on ReadyForReviewEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+                ... on ConvertToDraftEvent {
+                  id
+                  createdAt
+                  actor { login }
                 }
                 ... on CrossReferencedEvent {
                   id
@@ -693,6 +819,329 @@ nonisolated enum GitHubGraphQLCatalog {
             }
           }
         }
+      }
+    }
+    """
+
+    static let earlierTimelineItemsQuery = """
+    query EarlierTimelineItems($owner: String!, $name: String!, $number: Int!, $before: String!) {
+      repository(owner: $owner, name: $name) {
+        issueOrPullRequest(number: $number) {
+          __typename
+          ... on Issue {
+            timelineItems(last: 60, before: $before, itemTypes: [
+              ISSUE_COMMENT,
+              RENAMED_TITLE_EVENT,
+              LABELED_EVENT,
+              UNLABELED_EVENT,
+              ASSIGNED_EVENT,
+              UNASSIGNED_EVENT,
+              CROSS_REFERENCED_EVENT,
+              CONNECTED_EVENT,
+              DISCONNECTED_EVENT,
+              REFERENCED_EVENT,
+              CLOSED_EVENT,
+              REOPENED_EVENT
+            ]) {
+              totalCount
+              pageInfo { hasPreviousPage startCursor }
+              nodes {
+                __typename
+                ... on IssueComment {
+                  id databaseId body bodyHTML createdAt lastEditedAt authorAssociation viewerCanUpdate viewerCanDelete
+                  author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
+                }
+                ... on RenamedTitleEvent { id previousTitle currentTitle createdAt actor { login } }
+                ... on LabeledEvent { id createdAt actor { login } label { id name color } }
+                ... on UnlabeledEvent { id createdAt actor { login } label { id name color } }
+                ... on AssignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } } }
+                ... on UnassignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } } }
+                ... on CrossReferencedEvent {
+                  id createdAt willCloseTarget actor { login }
+                  source {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on ConnectedEvent {
+                  id createdAt actor { login }
+                  subject {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on DisconnectedEvent {
+                  id createdAt actor { login }
+                  subject {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on ReferencedEvent {
+                  id createdAt actor { login }
+                  commit { oid abbreviatedOid messageHeadline }
+                  commitRepository { name owner { login } }
+                }
+                ... on ClosedEvent { id createdAt actor { login } }
+                ... on ReopenedEvent { id createdAt actor { login } }
+              }
+            }
+          }
+          ... on PullRequest {
+            timelineItems(last: 60, before: $before, itemTypes: [
+              ISSUE_COMMENT,
+              PULL_REQUEST_COMMIT,
+              PULL_REQUEST_REVIEW,
+              RENAMED_TITLE_EVENT,
+              HEAD_REF_FORCE_PUSHED_EVENT,
+              LABELED_EVENT,
+              UNLABELED_EVENT,
+              ASSIGNED_EVENT,
+              UNASSIGNED_EVENT,
+              REVIEW_REQUESTED_EVENT,
+              REVIEW_REQUEST_REMOVED_EVENT,
+              REVIEW_DISMISSED_EVENT,
+              READY_FOR_REVIEW_EVENT,
+              CONVERT_TO_DRAFT_EVENT,
+              CROSS_REFERENCED_EVENT,
+              CONNECTED_EVENT,
+              DISCONNECTED_EVENT,
+              REFERENCED_EVENT,
+              CLOSED_EVENT,
+              REOPENED_EVENT,
+              MERGED_EVENT
+            ]) {
+              totalCount
+              pageInfo { hasPreviousPage startCursor }
+              nodes {
+                __typename
+                ... on IssueComment {
+                  id databaseId body bodyHTML createdAt lastEditedAt authorAssociation viewerCanUpdate viewerCanDelete
+                  author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
+                }
+                ... on PullRequestCommit {
+                  id
+                  commit {
+                    oid abbreviatedOid messageHeadline committedDate
+                    author { avatarUrl(size: 64) }
+                    statusCheckRollup { state }
+                  }
+                }
+                ... on PullRequestReview {
+                  id state body bodyHTML createdAt submittedAt lastEditedAt authorAssociation
+                  author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
+                }
+                ... on RenamedTitleEvent { id previousTitle currentTitle createdAt actor { login } }
+                ... on HeadRefForcePushedEvent {
+                  id createdAt actor { login } ref { name }
+                  beforeCommit { abbreviatedOid } afterCommit { abbreviatedOid }
+                }
+                ... on LabeledEvent { id createdAt actor { login } label { id name color } }
+                ... on UnlabeledEvent { id createdAt actor { login } label { id name color } }
+                ... on AssignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } } }
+                ... on UnassignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } } }
+                ... on ReviewRequestedEvent {
+                  id createdAt actor { login }
+                  requestedReviewer { ... on User { login } ... on Team { name slug } ... on Bot { login } }
+                }
+                ... on ReviewRequestRemovedEvent {
+                  id createdAt actor { login }
+                  requestedReviewer { ... on User { login } ... on Team { name slug } ... on Bot { login } }
+                }
+                ... on ReviewDismissedEvent { id createdAt actor { login } review { author { login } } }
+                ... on ReadyForReviewEvent { id createdAt actor { login } }
+                ... on ConvertToDraftEvent { id createdAt actor { login } }
+                ... on CrossReferencedEvent {
+                  id createdAt willCloseTarget actor { login }
+                  source {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on ConnectedEvent {
+                  id createdAt actor { login }
+                  subject {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on DisconnectedEvent {
+                  id createdAt actor { login }
+                  subject {
+                    __typename
+                    ... on Issue { number title state stateReason repository { name owner { login } } }
+                    ... on PullRequest { number title state isDraft merged repository { name owner { login } } }
+                  }
+                }
+                ... on ReferencedEvent {
+                  id createdAt actor { login }
+                  commit { oid abbreviatedOid messageHeadline }
+                  commitRepository { name owner { login } }
+                }
+                ... on ClosedEvent { id createdAt actor { login } }
+                ... on ReopenedEvent { id createdAt actor { login } }
+                ... on MergedEvent { id createdAt actor { login } }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    /// Rich GraphQL recent interactions query reproducing `HomeRecentActivityFragment` (`Ảnh 6`):
+    /// Fetches exact `totalCommentsCount` (including reviews & inline review comments) and viewer-relevant
+    /// timeline events (`You received a review`, `You created`, `You commented`, `Your review was requested`, `You were assigned`, `You reopened`).
+    static let searchRecentInteractionsRichQuery = """
+    query SearchRecentInteractionsRich($query: String!, $first: Int!) {
+      search(type: ISSUE, query: $query, first: $first) {
+        nodes {
+          __typename
+          ... on Issue {
+            id
+            number
+            title
+            state
+            stateReason
+            createdAt
+            updatedAt
+            author { login }
+            comments { totalCount }
+            repository { name owner { login } }
+            assignees(first: 10) { nodes { login } }
+            timelineItems(last: 12, itemTypes: [ISSUE_COMMENT, ASSIGNED_EVENT, REOPENED_EVENT, CLOSED_EVENT]) {
+              nodes {
+                __typename
+                ... on IssueComment { createdAt lastEditedAt author { login } }
+                ... on AssignedEvent { createdAt assignee { ... on User { login } } }
+                ... on ReopenedEvent { createdAt actor { login } }
+                ... on ClosedEvent { createdAt actor { login } }
+              }
+            }
+          }
+          ... on PullRequest {
+            id
+            number
+            title
+            state
+            isDraft
+            merged
+            createdAt
+            updatedAt
+            mergedAt
+            author { login }
+            totalCommentsCount
+            repository { name owner { login } }
+            assignees(first: 10) { nodes { login } }
+            reviewRequests(first: 10) {
+              nodes {
+                requestedReviewer { ... on User { login } }
+              }
+            }
+            reviews(last: 10) {
+              nodes {
+                state
+                submittedAt
+                author { login }
+              }
+            }
+            timelineItems(last: 12, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, REOPENED_EVENT, CLOSED_EVENT, MERGED_EVENT]) {
+              nodes {
+                __typename
+                ... on IssueComment { createdAt lastEditedAt author { login } }
+                ... on PullRequestReview { state submittedAt createdAt author { login } }
+                ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } }
+                ... on AssignedEvent { createdAt assignee { ... on User { login } } }
+                ... on ReopenedEvent { createdAt actor { login } }
+                ... on ClosedEvent { createdAt actor { login } }
+                ... on MergedEvent { createdAt actor { login } }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    static let markFileAsViewedMutation = """
+    mutation MarkFileAsViewed($pullRequestId: ID!, $path: String!) {
+      markFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) {
+        clientMutationId
+      }
+    }
+    """
+
+    static let unmarkFileAsViewedMutation = """
+    mutation UnmarkFileAsViewed($pullRequestId: ID!, $path: String!) {
+      unmarkFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) {
+        clientMutationId
+      }
+    }
+    """
+
+    static let resolveReviewThreadMutation = """
+    mutation ResolveReviewThread($threadId: ID!) {
+      resolveReviewThread(input: { threadId: $threadId }) {
+        thread { id isResolved }
+      }
+    }
+    """
+
+    static let unresolveReviewThreadMutation = """
+    mutation UnresolveReviewThread($threadId: ID!) {
+      unresolveReviewThread(input: { threadId: $threadId }) {
+        thread { id isResolved }
+      }
+    }
+    """
+
+    static let replyToReviewThreadMutation = """
+    mutation ReplyReviewThread($pullRequestId: ID!, $threadId: ID!, $body: String!) {
+      addPullRequestReviewThreadReply(input: { pullRequestId: $pullRequestId, pullRequestReviewThreadId: $threadId, body: $body }) {
+        comment {
+          id
+          databaseId
+          body
+          bodyHTML
+          diffHunk
+          createdAt
+          authorAssociation
+          viewerCanUpdate
+          viewerCanDelete
+          author { login avatarUrl(size: 96) }
+        }
+      }
+    }
+    """
+
+    static let markPRReadyForReviewMutation = """
+    mutation MarkPRReady($pullRequestId: ID!) {
+      markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {
+        pullRequest { isDraft }
+      }
+    }
+    """
+
+    static let convertPRToDraftMutation = """
+    mutation ConvertPRToDraft($pullRequestId: ID!) {
+      convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) {
+        pullRequest { isDraft }
+      }
+    }
+    """
+
+    static let updateSubscriptionMutation = """
+    mutation UpdateSubscription($subscribableId: ID!, $state: SubscriptionState!) {
+      updateSubscription(input: { subscribableId: $subscribableId, state: $state }) {
+        subscribable { viewerSubscription }
       }
     }
     """
@@ -930,6 +1379,23 @@ nonisolated enum GitHubGraphQLCatalog {
     mutation RemoveUpvote($subjectId: ID!) {
       removeUpvote(input: { subjectId: $subjectId }) {
         subject { upvoteCount }
+      }
+    }
+    """
+
+    static let mergePullRequestMutation = """
+    mutation MergePullRequest($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $commitHeadline: String, $commitBody: String) {
+      mergePullRequest(input: {
+        pullRequestId: $pullRequestId,
+        mergeMethod: $mergeMethod,
+        commitHeadline: $commitHeadline,
+        commitBody: $commitBody
+      }) {
+        pullRequest {
+          id
+          merged
+          state
+        }
       }
     }
     """
