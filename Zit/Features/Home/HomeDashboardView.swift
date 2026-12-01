@@ -35,22 +35,59 @@ struct HomeDashboardView: View {
         ]
     }
 
-    /// Merges locally visited items in `SessionStore` with live GitHub recent interactions (`involves:<login>`), deduplicated by ID.
+    /// Merges locally visited items in `SessionStore` with live GitHub recent interactions (`involves:<login>`),
+    /// preferring non-empty `subtitle` (`"You created"` / `"You commented"`) when deduplicating!
     private var combinedRecentItems: [RecentActivityItem] {
-        var seen = Set<String>()
-        var merged: [RecentActivityItem] = []
-        for item in (sessionStore.recentActivityItems + liveRecentItems) {
-            if seen.insert(item.id).inserted {
-                merged.append(item)
+        var byID: [String: RecentActivityItem] = [:]
+        for item in liveRecentItems {
+            byID[item.id] = item
+        }
+        for local in sessionStore.recentActivityItems {
+            if let existing = byID[local.id] {
+                byID[local.id] = RecentActivityItem(
+                    id: local.id,
+                    kind: local.kind,
+                    owner: local.owner,
+                    repo: local.repo,
+                    number: local.number,
+                    title: local.title,
+                    subtitle: local.subtitle ?? existing.subtitle,
+                    commentCount: max(local.commentCount, existing.commentCount),
+                    updatedAt: max(local.updatedAt, existing.updatedAt)
+                )
+            } else {
+                byID[local.id] = local
             }
         }
-        return merged.sorted { $0.updatedAt > $1.updatedAt }
+        return byID.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var candidateScopeRepos: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for full in sessionStore.favoriteRepoFullNames {
+            if seen.insert(full.lowercased()).inserted {
+                result.append(full)
+            }
+        }
+        for item in combinedRecentItems {
+            let full = "\(item.owner)/\(item.repo)"
+            if seen.insert(full.lowercased()).inserted {
+                result.append(full)
+            }
+        }
+        return result
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 topHeaderBar
+
+                Text("Home")
+                    .font(ZitTypography.display(34))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .padding(.top, -6)
 
                 myWorkSection
 
@@ -92,7 +129,7 @@ struct HomeDashboardView: View {
             FavoriteRepositoriesPickerSheet()
         }
         .sheet(isPresented: $showShortcutsSheet) {
-            HomeShortcutsPickerSheet()
+            HomeShortcutsPickerSheet(recentRepos: candidateScopeRepos)
         }
         .sheet(isPresented: $showAuthSheet) {
             AuthenticationSheetView()
@@ -105,6 +142,8 @@ struct HomeDashboardView: View {
         }
     }
 
+    /// Exact IPA Top Bar (`photo_1_2026-12-01_03-13-41.jpg` & `photo_17_2026-11-30_22-33-50.jpg`):
+    /// Avatar on left; single unified Liquid Glass capsule on right with `+` on LEFT and `🔍` on RIGHT (`( +   🔍 )`).
     private var topHeaderBar: some View {
         HStack(spacing: 12) {
             Button {
@@ -130,21 +169,7 @@ struct HomeDashboardView: View {
 
             Spacer()
 
-            // Fixed Ảnh 4: Equal-sized icons (`magnifyingglass` + `plus`) unified inside ONE single Liquid Glass capsule!
             HStack(spacing: 4) {
-                Button {
-                    HapticFeedback.tap()
-                    showGlobalSearch = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                        .frame(width: 38, height: 38)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Search GitHub")
-
                 Menu {
                     Button {
                         showNewIssueSheet = true
@@ -174,6 +199,19 @@ struct HomeDashboardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Create New Issue or Repository")
+
+                Button {
+                    HapticFeedback.tap()
+                    showGlobalSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .frame(width: 38, height: 38)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Search GitHub")
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -185,7 +223,7 @@ struct HomeDashboardView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("My Work")
-                    .font(ZitTypography.sectionHeader(21))
+                    .font(ZitTypography.sectionHeader(20))
                     .foregroundStyle(PrimerPalette.fgDefault)
                 Spacer()
                 Button {
@@ -239,26 +277,28 @@ struct HomeDashboardView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Favorites")
-                    .font(ZitTypography.sectionHeader(21))
+                    .font(ZitTypography.sectionHeader(20))
                     .foregroundStyle(PrimerPalette.fgDefault)
                 Spacer()
-                Button {
-                    showFavoritePicker = true
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                        .frame(width: 32, height: 32)
+                if !sessionStore.favoriteRepoFullNames.isEmpty {
+                    Button {
+                        showFavoritePicker = true
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .frame(width: 32, height: 32)
+                    }
+                    .accessibilityLabel("Manage Favorites")
                 }
-                .accessibilityLabel("Manage Favorites")
             }
 
             if sessionStore.favoriteRepoFullNames.isEmpty {
                 VStack(spacing: 16) {
                     Text("Add favorite repositories here to have quick access at any time, without having to search")
-                        .font(.system(size: 15))
+                        .font(.system(size: 15.5))
                         .multilineTextAlignment(.center)
-                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .foregroundStyle(PrimerPalette.fgDefault.opacity(0.90))
                         .padding(.horizontal, 12)
 
                     Button {
@@ -299,15 +339,15 @@ struct HomeDashboardView: View {
                                         Circle().fill(PrimerPalette.canvasCard)
                                     }
                                 }
-                                .frame(width: 28, height: 28)
+                                .frame(width: 32, height: 32)
                                 .clipShape(.circle)
 
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(owner)
-                                        .font(.caption)
+                                        .font(.system(size: 13.5))
                                         .foregroundStyle(PrimerPalette.fgMuted)
                                     Text(repo)
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.system(size: 16.5, weight: .semibold))
                                         .foregroundStyle(PrimerPalette.fgDefault)
                                 }
                                 Spacer()
@@ -316,12 +356,13 @@ struct HomeDashboardView: View {
                                     .foregroundStyle(PrimerPalette.fgSubtle)
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
+                            .padding(.vertical, 12)
+                            .contentShape(.rect)
                         }
                         .buttonStyle(TactilePressStyle(pressedScale: 0.99))
 
                         if idx + 1 < sessionStore.favoriteRepoFullNames.count {
-                            Divider().padding(.leading, 56)
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 60)
                         }
                     }
                 }
@@ -330,24 +371,24 @@ struct HomeDashboardView: View {
         }
     }
 
-    /// 100% IPA-identical `Shortcuts` section (`photo_17_2026-11-30_22-33-50.jpg` + `GitHubUI` `Localizable.strings`):
-    /// Row of 8 colorful circular Octicon icons + "The things you need, one tap away" + subtitle + "Get Started" button!
+    /// 100% IPA-identical `Shortcuts` section (`photo_1_2026-12-01_03-13-41.jpg`):
+    /// Row of 8 rounded-square tinted Octicon badges + "The things you need, one tap away" + subtitle + "Get started" button!
     private var shortcutsSection: some View {
-        let previewCircles: [(octicon: String, tint: Color, bg: Color)] = [
-            ("zap", PrimerPalette.fgMuted, Color(white: 0.20)),
-            ("issue-opened", Color(red: 0.24, green: 0.84, blue: 0.36), Color(red: 0.10, green: 0.32, blue: 0.16)),
-            ("git-pull-request", Color(red: 0.34, green: 0.65, blue: 1.0), Color(red: 0.08, green: 0.24, blue: 0.48)),
-            ("comment-discussion", Color(red: 0.72, green: 0.52, blue: 1.0), Color(red: 0.26, green: 0.16, blue: 0.46)),
-            ("organization", Color(red: 0.95, green: 0.56, blue: 0.24), Color(red: 0.38, green: 0.20, blue: 0.08)),
-            ("people", Color(red: 0.96, green: 0.42, blue: 0.38), Color(red: 0.38, green: 0.12, blue: 0.14)),
-            ("project", Color(red: 0.72, green: 0.52, blue: 1.0), Color(red: 0.26, green: 0.16, blue: 0.46)),
-            ("file-diff", PrimerPalette.fgMuted, Color(white: 0.22)),
+        let previewBadges: [(octicon: String, tint: Color, bg: Color)] = [
+            ("zap", PrimerPalette.fgMuted, Color(white: 0.19)),
+            ("issue-opened", Color(red: 0.247, green: 0.725, blue: 0.314), Color(red: 0.07, green: 0.19, blue: 0.11)),
+            ("git-pull-request", Color(red: 0.267, green: 0.576, blue: 0.973), Color(red: 0.07, green: 0.15, blue: 0.26)),
+            ("comment-discussion", Color(red: 0.639, green: 0.443, blue: 0.969), Color(red: 0.16, green: 0.11, blue: 0.27)),
+            ("organization", Color(red: 0.941, green: 0.533, blue: 0.243), Color(red: 0.22, green: 0.13, blue: 0.06)),
+            ("people", Color(red: 0.973, green: 0.318, blue: 0.286), Color(red: 0.22, green: 0.09, blue: 0.11)),
+            ("project", Color(red: 0.639, green: 0.443, blue: 0.969), Color(red: 0.16, green: 0.11, blue: 0.27)),
+            ("file-diff", PrimerPalette.fgMuted, Color(white: 0.19)),
         ]
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Shortcuts")
-                    .font(ZitTypography.sectionHeader(21))
+                    .font(ZitTypography.sectionHeader(20))
                     .foregroundStyle(PrimerPalette.fgDefault)
                 Spacer()
                 if !sessionStore.homeShortcuts.isEmpty {
@@ -365,10 +406,10 @@ struct HomeDashboardView: View {
 
             if sessionStore.homeShortcuts.isEmpty {
                 VStack(spacing: 14) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(previewCircles.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 7) {
+                        ForEach(Array(previewBadges.enumerated()), id: \.offset) { _, item in
                             ZStack {
-                                Circle()
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(item.bg)
                                     .frame(width: 34, height: 34)
                                 OcticonView(name: item.octicon, size: 16)
@@ -394,14 +435,15 @@ struct HomeDashboardView: View {
                         HapticFeedback.tap()
                         showShortcutsSheet = true
                     } label: {
-                        Text("Get Started")
+                        Text("Get started")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.345, green: 0.651, blue: 1.0))
+                            .foregroundStyle(PrimerPalette.fgDefault)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
-                            .background(
+                            .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(red: 0.05, green: 0.19, blue: 0.42))
+                                    .strokeBorder(PrimerPalette.hairline, lineWidth: 0.8)
                             )
                     }
                     .buttonStyle(TactilePressStyle())
@@ -418,18 +460,21 @@ struct HomeDashboardView: View {
                             openShortcut(sc)
                         } label: {
                             HStack(spacing: 14) {
-                                MyWorkIconBadge(
-                                    octicon: sc.octicon,
-                                    background: Color(hex: sc.colorHex) ?? PrimerPalette.fgAccent,
-                                    size: 32
-                                )
+                                ShortcutTintedIconBadge(shortcut: sc, size: 36)
+
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(sc.title)
-                                        .font(.system(size: 16.5, weight: .medium))
-                                        .foregroundStyle(PrimerPalette.fgDefault)
-                                    Text(sc.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                    if !sc.subtitle.isEmpty && !sc.title.isEmpty {
+                                        Text(sc.subtitle)
+                                            .font(.system(size: 13.5))
+                                            .foregroundStyle(PrimerPalette.fgMuted)
+                                        Text(sc.title)
+                                            .font(.system(size: 16.5, weight: .semibold))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                    } else {
+                                        Text(sc.title.isEmpty ? sc.subtitle : sc.title)
+                                            .font(.system(size: 16.5, weight: .semibold))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -443,7 +488,7 @@ struct HomeDashboardView: View {
                         .buttonStyle(TactilePressStyle(pressedScale: 0.99))
 
                         if idx + 1 < sessionStore.homeShortcuts.count {
-                            Divider().padding(.leading, 62)
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 66)
                         }
                     }
                 }
@@ -452,12 +497,13 @@ struct HomeDashboardView: View {
         }
     }
 
-    /// 100% IPA-identical `Recent` section directly below `Shortcuts`!
+    /// 100% IPA-identical `Recent` section (`photo_1_2026-12-01_03-13-41.jpg`):
+    /// `owner / repo #num` + `3d`, title + right-aligned `[ 8 ]` comment count pill, and `"You created"` / `"You commented"` line!
     private var recentSection: some View {
         let items = combinedRecentItems
         return VStack(alignment: .leading, spacing: 12) {
             Text("Recent")
-                .font(ZitTypography.sectionHeader(21))
+                .font(ZitTypography.sectionHeader(20))
                 .foregroundStyle(PrimerPalette.fgDefault)
 
             if isLoadingRecents && items.isEmpty {
@@ -489,36 +535,60 @@ struct HomeDashboardView: View {
 
                                 VStack(alignment: .leading, spacing: 5) {
                                     HStack {
-                                        Text(item.number != nil ? "\(item.owner)/\(item.repo) #\(item.number!)" : "\(item.owner)/\(item.repo)")
-                                            .font(.system(size: 13.5))
-                                            .foregroundStyle(PrimerPalette.fgMuted)
-                                            .lineLimit(1)
+                                        Text(
+                                            item.number != nil
+                                                ? "\(item.owner) / \(item.repo) #\(item.number!)"
+                                                : "\(item.owner) / \(item.repo)"
+                                        )
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                        .lineLimit(1)
+
                                         Spacer()
+
                                         Text(RelativeTimeFormatter.compactString(from: item.updatedAt))
-                                            .font(.system(size: 13))
+                                            .font(.system(size: 13.5))
                                             .foregroundStyle(PrimerPalette.fgMuted)
                                     }
 
-                                    Text(item.title)
-                                        .font(.system(size: 15.5, weight: .semibold))
-                                        .foregroundStyle(PrimerPalette.fgDefault)
-                                        .multilineTextAlignment(.leading)
-                                        .lineLimit(2)
+                                    HStack(alignment: .center, spacing: 10) {
+                                        Text(item.title)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                            .multilineTextAlignment(.leading)
+                                            .lineLimit(2)
 
-                                    if item.commentCount > 0 {
-                                        CommentCountRowPill(count: item.commentCount)
-                                            .padding(.top, 1)
+                                        Spacer(minLength: 4)
+
+                                        if item.commentCount > 0 {
+                                            Text("\(item.commentCount)")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(PrimerPalette.fgMuted)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .strokeBorder(PrimerPalette.hairline, lineWidth: 0.7)
+                                                )
+                                        }
+                                    }
+
+                                    if let sub = item.subtitle, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(PrimerPalette.fgMuted)
                                     }
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 13)
+                            .padding(.vertical, 14)
                             .contentShape(.rect)
                         }
                         .buttonStyle(TactilePressStyle(pressedScale: 0.99))
 
                         if idx + 1 < min(items.count, 12) {
-                            Divider().padding(.leading, 46)
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 46)
                         }
                     }
                 }
@@ -531,51 +601,75 @@ struct HomeDashboardView: View {
     private func recentIcon(for kind: RecentActivityItem.Kind) -> some View {
         switch kind {
         case .issueOpen:
-            OcticonView(name: "issue-opened", size: 17)
+            OcticonView(name: "issue-opened", size: 18)
                 .foregroundStyle(PrimerPalette.fgOpen)
         case .issueClosed:
-            OcticonView(name: "issue-closed", size: 17)
+            OcticonView(name: "issue-closed", size: 18)
                 .foregroundStyle(PrimerPalette.fgDone)
         case .prOpen:
-            OcticonView(name: "git-pull-request", size: 17)
+            OcticonView(name: "git-pull-request", size: 18)
                 .foregroundStyle(PrimerPalette.fgOpen)
         case .prMerged:
-            OcticonView(name: "git-merge", size: 17)
+            OcticonView(name: "git-merge", size: 18)
                 .foregroundStyle(PrimerPalette.fgDone)
         case .prClosed:
-            OcticonView(name: "git-pull-request-closed", size: 17)
+            OcticonView(name: "git-pull-request-closed", size: 18)
                 .foregroundStyle(PrimerPalette.fgDanger)
         case .prDraft:
-            OcticonView(name: "git-pull-request-draft", size: 17)
+            OcticonView(name: "git-pull-request-draft", size: 18)
                 .foregroundStyle(PrimerPalette.fgMuted)
         case .discussion:
-            OcticonView(name: "comment-discussion", size: 17)
+            OcticonView(name: "comment-discussion", size: 18)
                 .foregroundStyle(PrimerPalette.fgDone)
         case .repository:
-            OcticonView(name: "repo", size: 17)
+            OcticonView(name: "repo", size: 18)
                 .foregroundStyle(PrimerPalette.fgMuted)
         }
     }
 
     private func openShortcut(_ sc: HomeShortcutItem) {
         let login = sessionStore.activeLogin
+        let displayTitle = sc.title.isEmpty ? sc.subtitle : sc.title
         switch sc.target {
         case .assignedIssues:
-            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "assignee"))
+            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "assignee", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .mentionedIssues:
-            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "mentions"))
+            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "mentions", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .createdIssues:
-            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "author"))
+            navigationPath.append(ZitRoute.issues(login: login, filterPreset: "author", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .reviewRequests:
-            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "reviewRequested"))
+            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "reviewRequested", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .assignedPRs:
-            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "assigned"))
+            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "assigned", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .createdPRs:
-            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "created"))
+            navigationPath.append(ZitRoute.pullRequests(login: login, filterPreset: "created", repoScope: sc.scopeRepo, customTitle: displayTitle))
         case .discussions:
-            navigationPath.append(ZitRoute.discussions(login: login))
+            navigationPath.append(ZitRoute.discussions(login: login, repoScope: sc.scopeRepo))
         case .trending:
             navigationPath.append(ZitRoute.trending)
+        case .customSearch:
+            switch sc.searchType {
+            case .issues:
+                navigationPath.append(
+                    ZitRoute.issues(
+                        login: login,
+                        repoScope: sc.scopeRepo,
+                        customQuery: sc.customQuery,
+                        customTitle: displayTitle
+                    )
+                )
+            case .pullRequests:
+                navigationPath.append(
+                    ZitRoute.pullRequests(
+                        login: login,
+                        repoScope: sc.scopeRepo,
+                        customQuery: sc.customQuery,
+                        customTitle: displayTitle
+                    )
+                )
+            case .discussions:
+                navigationPath.append(ZitRoute.discussions(login: login, repoScope: sc.scopeRepo))
+            }
         }
     }
 
@@ -595,106 +689,888 @@ struct HomeDashboardView: View {
     }
 }
 
+struct ShortcutTintedIconBadge: View {
+    let shortcut: HomeShortcutItem
+    var size: CGFloat = 38
+
+    var body: some View {
+        let fg = Color(hex: shortcut.colorHex) ?? PrimerPalette.fgAccent
+        let bg: Color = {
+            if let bgHex = shortcut.bgHex, let parsed = Color(hex: bgHex) {
+                return parsed
+            }
+            return fg.opacity(0.18)
+        }()
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(bg)
+                .frame(width: size, height: size)
+            OcticonView(name: shortcut.octicon, size: size * 0.48)
+                .foregroundStyle(fg)
+        }
+    }
+}
+
+// MARK: - 100% IPA `Shortcuts` Sheet (`photo_5_2026-12-01_03-13-41.jpg`)
+
 struct HomeShortcutsPickerSheet: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
 
+    var recentRepos: [String] = []
+
+    @State private var draftShortcuts: [HomeShortcutItem] = []
+    @State private var didInitialize: Bool = false
+    @State private var showCreateShortcutSheet: Bool = false
+
+    private var suggestedItems: [HomeShortcutItem] {
+        let all = HomeShortcutItem.buildSuggestedShortcuts(recentRepos: recentRepos)
+        let activeIDs = Set(draftShortcuts.map(\.id))
+        return all.filter { !activeIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    // `+ Create New Shortcut` top card (`photo_5_2026-12-01_03-13-41.jpg`)
+                    Button {
+                        HapticFeedback.tap()
+                        showCreateShortcutSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("Create New Shortcut")
+                                .font(.system(size: 17, weight: .regular))
+                            Spacer()
+                        }
+                        .foregroundStyle(PrimerPalette.fgAccent)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 16)
+                        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+
+                    if !draftShortcuts.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Your Shortcuts")
+                                .font(ZitTypography.sectionHeader(20))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(draftShortcuts.enumerated()), id: \.element.id) { idx, sc in
+                                    HStack(spacing: 14) {
+                                        Button {
+                                            HapticFeedback.selection()
+                                            withAnimation(FluidMotion.snappy) {
+                                                draftShortcuts.removeAll { $0.id == sc.id }
+                                            }
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundStyle(PrimerPalette.fgDanger)
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        ShortcutTintedIconBadge(shortcut: sc, size: 38)
+
+                                        shortcutTwoLineLabel(sc)
+
+                                        Spacer()
+
+                                        Image(systemName: "line.3.horizontal")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(PrimerPalette.fgSubtle)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 13)
+
+                                    if idx + 1 < draftShortcuts.count {
+                                        Divider().background(PrimerPalette.hairline).padding(.leading, 54)
+                                    }
+                                }
+                            }
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
+
+                    // `Suggested Shortcuts` (`photo_5_2026-12-01_03-13-41.jpg`)
+                    if !suggestedItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Suggested Shortcuts")
+                                .font(ZitTypography.sectionHeader(20))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(suggestedItems.enumerated()), id: \.element.id) { idx, item in
+                                    Button {
+                                        HapticFeedback.selection()
+                                        withAnimation(FluidMotion.snappy) {
+                                            draftShortcuts.append(item)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 14) {
+                                            Image(systemName: "plus.circle.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundStyle(Color(red: 0.247, green: 0.725, blue: 0.314))
+
+                                            ShortcutTintedIconBadge(shortcut: item, size: 38)
+
+                                            shortcutTwoLineLabel(item)
+
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 13)
+                                        .contentShape(.rect)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if idx + 1 < suggestedItems.count {
+                                        Divider().background(PrimerPalette.hairline).padding(.leading, 54)
+                                    }
+                                }
+                            }
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 40)
+            }
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("Shortcuts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("Close Shortcuts")
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        sessionStore.homeShortcuts = draftShortcuts
+                        HapticFeedback.commit()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    .accessibilityLabel("Save Shortcuts")
+                }
+            }
+            .sheet(isPresented: $showCreateShortcutSheet) {
+                CreateShortcutSheetView { createdShortcut in
+                    draftShortcuts.append(createdShortcut)
+                }
+            }
+            .onAppear {
+                guard !didInitialize else { return }
+                didInitialize = true
+                draftShortcuts = sessionStore.homeShortcuts
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func shortcutTwoLineLabel(_ item: HomeShortcutItem) -> some View {
+        if !item.subtitle.isEmpty && !item.title.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.subtitle)
+                    .font(.system(size: 14))
+                    .foregroundStyle(PrimerPalette.fgMuted)
+                Text(item.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+            }
+        } else {
+            Text(item.subtitle.isEmpty ? item.title : item.subtitle)
+                .font(.system(size: 16))
+                .foregroundStyle(PrimerPalette.fgMuted)
+        }
+    }
+}
+
+// MARK: - 100% IPA `Create Shortcut` Sheet (`photo_7_2026-12-01_03-13-41.jpg`)
+
+struct CreateShortcutSheetView: View {
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(\.dismiss) private var dismiss
+
+    let onSave: (HomeShortcutItem) -> Void
+
+    @State private var title: String = ""
+    @State private var selectedScopeRepo: String? = nil // nil = All Repositories
+    @State private var selectedType: HomeShortcutItem.SearchType = .issues
+    @State private var stateFilter: String = "Open"
+    @State private var roleFilter: String = "Created by me"
+    @State private var visibilityFilter: String = "Visibility"
+    @State private var sortFilter: String = "Newest"
+
+    @State private var selectedSwatchIndex: Int = 0
+    @State private var selectedOcticon: String = "zap"
+    @State private var showScopePickerSheet: Bool = false
+
+    private var activeSwatch: (name: String, fgHex: String, bgHex: String) {
+        let swatches = HomeShortcutItem.nativeColorSwatches
+        return swatches[min(max(0, selectedSwatchIndex), swatches.count - 1)]
+    }
+
+    private var previewShortcut: HomeShortcutItem {
+        HomeShortcutItem(
+            id: "preview",
+            title: title,
+            subtitle: selectedScopeRepo ?? selectedType.rawValue,
+            octicon: selectedOcticon,
+            colorHex: activeSwatch.fgHex,
+            bgHex: activeSwatch.bgHex,
+            target: .customSearch,
+            searchType: selectedType,
+            scopeRepo: selectedScopeRepo
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    // Card 1: Live Badge Preview + Scope/Type Subtitle + Title Input (`photo_7`)
+                    HStack(spacing: 14) {
+                        ShortcutTintedIconBadge(shortcut: previewShortcut, size: 46)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(selectedScopeRepo ?? selectedType.rawValue)
+                                .font(.system(size: 14))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+
+                            TextField("Title (optional)", text: $title)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                        }
+                    }
+                    .padding(16)
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // Card 2: Scope + Type + Filter Pills (`photo_7`)
+                    VStack(spacing: 0) {
+                        Button {
+                            HapticFeedback.tap()
+                            showScopePickerSheet = true
+                        } label: {
+                            HStack {
+                                Text("Scope")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer()
+                                Text(selectedScopeRepo ?? "All Repositories")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 15)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 16)
+
+                        Menu {
+                            ForEach(HomeShortcutItem.SearchType.allCases, id: \.self) { t in
+                                Button {
+                                    selectedType = t
+                                } label: {
+                                    if selectedType == t {
+                                        Label(t.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(t.rawValue)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text("Type")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer()
+                                Text(selectedType.rawValue)
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 15)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 16)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                Menu {
+                                    ForEach(["Open", "Closed", "All"], id: \.self) { st in
+                                        Button(st) { stateFilter = st }
+                                    }
+                                } label: {
+                                    shortcutFilterChip(stateFilter, active: stateFilter != "All")
+                                }
+
+                                Menu {
+                                    ForEach(["Created by me", "Assigned", "Mentioned", "Review requested", "All"], id: \.self) { r in
+                                        Button(r) { roleFilter = r }
+                                    }
+                                } label: {
+                                    shortcutFilterChip(roleFilter == "All" ? "Author" : roleFilter, active: roleFilter != "All")
+                                }
+
+                                if selectedScopeRepo == nil {
+                                    Menu {
+                                        ForEach(["Visibility", "Public", "Private"], id: \.self) { v in
+                                            Button(v == "Visibility" ? "All" : v) { visibilityFilter = v }
+                                        }
+                                    } label: {
+                                        shortcutFilterChip(visibilityFilter, active: visibilityFilter != "Visibility")
+                                    }
+                                }
+
+                                Menu {
+                                    ForEach(["Newest", "Oldest", "Most commented", "Recently updated"], id: \.self) { srt in
+                                        Button(srt) { sortFilter = srt }
+                                    }
+                                } label: {
+                                    shortcutFilterChip("Sort: \(sortFilter)", active: false)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                        }
+                    }
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // Card 3: 7 Color Swatches + 7x7 Octicon Grid (`photo_7_2026-12-01_03-13-41.jpg`)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            ForEach(Array(HomeShortcutItem.nativeColorSwatches.enumerated()), id: \.offset) { idx, swatch in
+                                let isSelected = (selectedSwatchIndex == idx)
+                                Button {
+                                    HapticFeedback.selection()
+                                    selectedSwatchIndex = idx
+                                } label: {
+                                    ZStack {
+                                        if isSelected {
+                                            Circle()
+                                                .strokeBorder(PrimerPalette.fgDefault.opacity(0.65), lineWidth: 2)
+                                                .frame(width: 36, height: 36)
+                                        }
+                                        Circle()
+                                            .fill(Color(hex: swatch.fgHex) ?? PrimerPalette.fgAccent)
+                                            .frame(width: 28, height: 28)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(swatch.name) color")
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+
+                        Divider().background(PrimerPalette.hairline).padding(.horizontal, 14)
+
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7),
+                            spacing: 10
+                        ) {
+                            ForEach(HomeShortcutItem.nativeOcticonGrid, id: \.self) { iconName in
+                                let isChosen = (selectedOcticon == iconName)
+                                Button {
+                                    HapticFeedback.selection()
+                                    selectedOcticon = iconName
+                                } label: {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(isChosen ? PrimerPalette.canvasCard : Color.clear)
+                                            .frame(width: 38, height: 38)
+                                        OcticonView(name: iconName, size: 18)
+                                            .foregroundStyle(isChosen ? PrimerPalette.fgDefault : PrimerPalette.fgMuted)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(iconName)
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 40)
+            }
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("Create Shortcut")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("Cancel")
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        saveCustomShortcut()
+                    } label: {
+                        Text("Save")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("Save Shortcut")
+                }
+            }
+            .sheet(isPresented: $showScopePickerSheet) {
+                ShortcutScopeRepositoryPickerSheet(selectedScopeRepo: $selectedScopeRepo)
+            }
+        }
+    }
+
+    private func shortcutFilterChip(_ text: String, active: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(text)
+                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(active ? PrimerPalette.fgDefault : PrimerPalette.fgMuted)
+        }
+        .foregroundStyle(PrimerPalette.fgDefault)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            active ? PrimerPalette.canvasCard : PrimerPalette.canvasPrimary.opacity(0.65),
+            in: .capsule
+        )
+        .overlay(Capsule().strokeBorder(PrimerPalette.hairline, lineWidth: 0.8))
+    }
+
+    private func saveCustomShortcut() {
+        let login = sessionStore.activeLogin
+        var qualifiers: [String] = []
+
+        if stateFilter == "Open" {
+            qualifiers.append("is:open")
+        } else if stateFilter == "Closed" {
+            qualifiers.append("is:closed")
+        }
+
+        if !login.isEmpty {
+            switch roleFilter {
+            case "Created by me": qualifiers.append("author:\(login)")
+            case "Assigned": qualifiers.append("assignee:\(login)")
+            case "Mentioned": qualifiers.append("mentions:\(login)")
+            case "Review requested": qualifiers.append("review-requested:\(login)")
+            default: break
+            }
+        }
+
+        if selectedScopeRepo == nil {
+            if visibilityFilter == "Public" {
+                qualifiers.append("is:public")
+            } else if visibilityFilter == "Private" {
+                qualifiers.append("is:private")
+            }
+        }
+
+        switch sortFilter {
+        case "Oldest": qualifiers.append("sort:created-asc")
+        case "Most commented": qualifiers.append("sort:comments-desc")
+        case "Recently updated": qualifiers.append("sort:updated-desc")
+        default: qualifiers.append("sort:created-desc")
+        }
+
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackTitle: String = {
+            if !trimmedTitle.isEmpty { return trimmedTitle }
+            if roleFilter != "All" { return roleFilter }
+            return stateFilter
+        }()
+
+        let created = HomeShortcutItem(
+            id: "custom-\(UUID().uuidString)",
+            title: fallbackTitle,
+            subtitle: selectedScopeRepo ?? selectedType.rawValue,
+            octicon: selectedOcticon,
+            colorHex: activeSwatch.fgHex,
+            bgHex: activeSwatch.bgHex,
+            target: .customSearch,
+            searchType: selectedType,
+            scopeRepo: selectedScopeRepo,
+            customQuery: qualifiers.joined(separator: " ")
+        )
+        HapticFeedback.commit()
+        onSave(created)
+        dismiss()
+    }
+}
+
+struct ShortcutScopeRepositoryPickerSheet: View {
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selectedScopeRepo: String?
+
+    @State private var repos: [GitHubRepository] = []
+    @State private var searchQuery: String = ""
+    @State private var isLoading: Bool = true
+
+    private var visibleRepos: [GitHubRepository] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return repos }
+        return repos.filter { $0.fullName.lowercased().contains(q) }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section("Suggested Shortcuts") {
-                    ForEach(HomeShortcutItem.suggestedCatalog) { item in
-                        let enabled = sessionStore.homeShortcuts.contains(where: { $0.id == item.id })
-                        Button {
-                            sessionStore.toggleHomeShortcut(item)
-                        } label: {
-                            HStack(spacing: 12) {
-                                MyWorkIconBadge(
-                                    octicon: item.octicon,
-                                    background: Color(hex: item.colorHex) ?? PrimerPalette.fgAccent,
-                                    size: 32
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(PrimerPalette.fgDefault)
-                                    Text(item.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
+                Button {
+                    selectedScopeRepo = nil
+                    HapticFeedback.selection()
+                    dismiss()
+                } label: {
+                    HStack {
+                        OcticonView(name: "globe", size: 17)
+                            .foregroundStyle(PrimerPalette.fgAccent)
+                        Text("All Repositories")
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        Spacer()
+                        if selectedScopeRepo == nil {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                        }
+                    }
+                }
+                .listRowBackground(PrimerPalette.canvasElevated)
+
+                Section("Repositories") {
+                    if isLoading && repos.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .listRowBackground(PrimerPalette.canvasElevated)
+                    } else {
+                        ForEach(visibleRepos) { repo in
+                            Button {
+                                selectedScopeRepo = repo.fullName
+                                HapticFeedback.selection()
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AsyncImage(url: repo.ownerAvatarURL) { phase in
+                                        if case .success(let img) = phase {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            Circle().fill(PrimerPalette.canvasCard)
+                                        }
+                                    }
+                                    .frame(width: 28, height: 28)
+                                    .clipShape(.circle)
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(repo.ownerLogin)
+                                            .font(.caption)
+                                            .foregroundStyle(PrimerPalette.fgMuted)
+                                        Text(repo.name)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                    }
+                                    Spacer()
+                                    if selectedScopeRepo == repo.fullName {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(PrimerPalette.fgAccent)
+                                    }
                                 }
-                                Spacer()
-                                Image(systemName: enabled ? "checkmark.circle.fill" : "plus.circle")
-                                    .font(.title3)
-                                    .foregroundStyle(enabled ? PrimerPalette.fgAccent : PrimerPalette.fgMuted)
                             }
+                            .listRowBackground(PrimerPalette.canvasElevated)
                         }
                     }
                 }
             }
             .scrollContentBackground(.hidden)
             .background(PrimerPalette.canvasPrimary)
-            .navigationTitle("Shortcuts")
+            .searchable(text: $searchQuery, prompt: "Search repositories")
+            .navigationTitle("Scope")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
                 }
+            }
+            .task {
+                repos = await GitHubAPIClient.shared.fetchFavoriteCandidateRepositories(login: sessionStore.activeLogin)
+                isLoading = false
             }
         }
     }
 }
 
+// MARK: - 100% IPA `Favorites` Picker Sheet (`photo_9`, `photo_10`, `photo_11` of `03-13-41`)
+
 struct FavoriteRepositoriesPickerSheet: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
+
     @State private var repos: [GitHubRepository] = []
-    @State private var isLoading = true
+    @State private var draftSelected: [String] = []
+    @State private var searchQuery: String = ""
+    @State private var isLoading: Bool = true
+    @State private var didInitialize: Bool = false
+
+    private var repoLookup: [String: GitHubRepository] {
+        Dictionary(uniqueKeysWithValues: repos.map { ($0.fullName, $0) })
+    }
+
+    private var unselectedRepos: [GitHubRepository] {
+        let selectedSet = Set(draftSelected.map { $0.lowercased() })
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return repos.filter { repo in
+            guard !selectedSet.contains(repo.fullName.lowercased()) else { return false }
+            guard !q.isEmpty else { return true }
+            return repo.fullName.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("Loading repositories...")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List(repos) { repo in
-                        let isFav = sessionStore.favoriteRepoFullNames.contains(repo.fullName)
-                        Button {
-                            sessionStore.toggleFavoriteRepository(repo.fullName)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(repo.ownerLogin)
-                                        .font(.caption)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                    Text(repo.name)
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(PrimerPalette.fgDefault)
-                                }
-                                Spacer()
-                                Image(systemName: isFav ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(isFav ? PrimerPalette.fgAccent : PrimerPalette.fgSubtle)
-                                    .font(.title3)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // `[ 🔍 Search ]` pill (`photo_9_2026-12-01_03-13-41.jpg`)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 16))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        TextField("Search", text: $searchQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(PrimerPalette.fgMuted)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(PrimerPalette.canvasElevated, in: .capsule)
+
+                    // `Selected` section (`photo_9`)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Selected")
+                            .font(ZitTypography.sectionHeader(20))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+
+                        if draftSelected.isEmpty {
+                            Text("No repositories selected")
+                                .font(.system(size: 16))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 15)
+                                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(draftSelected.enumerated()), id: \.element) { idx, fullName in
+                                    let resolved = repoLookup[fullName]
+                                    let parts = fullName.split(separator: "/")
+                                    let owner = resolved?.ownerLogin ?? parts.first.map(String.init) ?? sessionStore.activeLogin
+                                    let name = resolved?.name ?? parts.dropFirst().first.map(String.init) ?? fullName
+                                    let isOrg = resolved?.ownerIsOrganization ?? false
+
+                                    HStack(spacing: 14) {
+                                        Button {
+                                            HapticFeedback.selection()
+                                            withAnimation(FluidMotion.snappy) {
+                                                draftSelected.removeAll { $0 == fullName }
+                                            }
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundStyle(PrimerPalette.fgDanger)
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        repoAvatar(
+                                            url: resolved?.ownerAvatarURL ?? URL(string: "https://github.com/\(owner).png?size=96"),
+                                            isOrganization: isOrg
+                                        )
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(owner)
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(PrimerPalette.fgMuted)
+                                            Text(name)
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .foregroundStyle(PrimerPalette.fgDefault)
+                                        }
+
+                                        Spacer()
+
+                                        Image(systemName: "line.3.horizontal")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(PrimerPalette.fgSubtle)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+
+                                    if idx + 1 < draftSelected.count {
+                                        Divider().background(PrimerPalette.hairline).padding(.leading, 54)
+                                    }
+                                }
+                            }
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
+
+                    // `Select Repositories` section (`photo_9`, `photo_10`, `photo_11`)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Select Repositories")
+                            .font(ZitTypography.sectionHeader(20))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+
+                        if isLoading && repos.isEmpty {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                    .padding(.vertical, 28)
+                                Spacer()
+                            }
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        } else if unselectedRepos.isEmpty {
+                            Text("No matching repositories")
+                                .font(.system(size: 15.5))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(16)
+                                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(unselectedRepos.enumerated()), id: \.element.id) { idx, repo in
+                                    Button {
+                                        HapticFeedback.selection()
+                                        withAnimation(FluidMotion.snappy) {
+                                            if !draftSelected.contains(repo.fullName) {
+                                                draftSelected.append(repo.fullName)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 14) {
+                                            Image(systemName: "plus.circle.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundStyle(Color(red: 0.247, green: 0.725, blue: 0.314))
+
+                                            repoAvatar(url: repo.ownerAvatarURL, isOrganization: repo.ownerIsOrganization)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(repo.ownerLogin)
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                                Text(repo.name)
+                                                    .font(.system(size: 17, weight: .semibold))
+                                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                            }
+
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                        .contentShape(.rect)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if idx + 1 < unselectedRepos.count {
+                                        Divider().background(PrimerPalette.hairline).padding(.leading, 54)
+                                    }
+                                }
+                            }
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 40)
             }
             .background(PrimerPalette.canvasPrimary)
-            .navigationTitle("Add Favorites")
+            .navigationTitle("Favorites")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("Close Favorites")
+                }
+
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+                    Button {
+                        sessionStore.favoriteRepoFullNames = draftSelected
+                        HapticFeedback.commit()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    .accessibilityLabel("Save Favorites")
                 }
             }
+            .onAppear {
+                guard !didInitialize else { return }
+                didInitialize = true
+                draftSelected = sessionStore.favoriteRepoFullNames
+            }
             .task {
-                repos = (try? await GitHubAPIClient.shared.fetchUserRepositories(login: sessionStore.activeLogin)) ?? []
+                repos = await GitHubAPIClient.shared.fetchFavoriteCandidateRepositories(login: sessionStore.activeLogin)
                 isLoading = false
             }
         }
+    }
+
+    private func repoAvatar(url: URL?, isOrganization: Bool) -> some View {
+        AsyncImage(url: url) { phase in
+            if case .success(let img) = phase {
+                img.resizable().scaledToFill()
+            } else {
+                PrimerPalette.canvasCard
+            }
+        }
+        .frame(width: 36, height: 36)
+        .clipShape(
+            isOrganization
+                ? AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                : AnyShape(Circle())
+        )
     }
 }

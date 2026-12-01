@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// 100% IPA-identical Inbox Notifications View (`photo_6` & `photo_12` of `03-13-41`, `photo_1` & `photo_3` of `01-37-59`):
+/// Top-left Liquid Glass `Select` button -> `Select Items` multi-select mode (`Cancel`, `Select all`, dimmed filter bar,
+/// hidden tab bar, bottom floating Liquid Glass `[ Mark as Read ]` + `[ Mark as Done ]` capsules),
+/// solid red circle `✕` CI status icon with blue unread dot stacked directly below it,
+/// `owner / repo` spacing, and 3rd-line actor avatar + `"The run for main has failed."` summary!
 struct InboxNotificationsView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Binding var navigationPath: NavigationPath
@@ -69,6 +74,10 @@ struct InboxNotificationsView: View {
     @State private var showAuthSheet: Bool = false
     @State private var showRepositoryFilterSheet: Bool = false
 
+    // Multi-select mode (`photo_12_2026-12-01_03-13-41.jpg`)
+    @State private var isSelecting: Bool = false
+    @State private var selectedThreadIDs: Set<String> = []
+
     private var hasDirtyFilters: Bool {
         focusedOnly || unreadOnly || !selectedRepositories.isEmpty || reasonFilter != .all || typeFilter != .all
     }
@@ -115,231 +124,167 @@ struct InboxNotificationsView: View {
         }
     }
 
+    private var allVisibleSelected: Bool {
+        let visibleIDs = Set(filteredThreads.map(\.id))
+        return !visibleIDs.isEmpty && visibleIDs.isSubset(of: selectedThreadIDs)
+    }
+
+    private var selectedThreadsAreAllRead: Bool {
+        let chosen = filteredThreads.filter { selectedThreadIDs.contains($0.id) }
+        return !chosen.isEmpty && chosen.allSatisfy { !$0.isUnread }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(mailbox.rawValue)
-                    .font(ZitTypography.display(30))
-                    .foregroundStyle(PrimerPalette.fgDefault)
-                Spacer()
-                if !filteredThreads.isEmpty && mailbox == .inbox {
-                    Button {
-                        Task { await markAllVisibleRead() }
-                    } label: {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(PrimerPalette.fgMuted)
-                            .frame(width: 36, height: 36)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Mark all read")
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                topNavigationAndTitleHeader
 
-            if !sessionStore.isAuthenticated {
-                Spacer()
-                VStack(spacing: 16) {
-                    NativeBrandIcon(name: "ghui-illustration-inbox-filter", size: 96, tinted: false)
-                    Text("Sign in for Live Notifications")
-                        .font(ZitTypography.title(21))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                    Text("GitHub Inbox notifications require an authenticated Keychain token with `notifications` scope.")
-                        .font(.subheadline)
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                    Button("Connect GitHub Token") {
-                        showAuthSheet = true
-                    }
-                    .buttonStyle(.glassProminent)
-                }
-                Spacer()
-            } else {
-                // Exact IPA Inbox Filter Bar (`Ảnh 2` / `photo_1_2026-12-01_01-37-59.jpg`):
-                // `Inbox ⌄` | `Focused` | `Unread` | `Repository ⌄` | `Reason ⌄` | `Type ⌄`
-                ScrollView(.horizontal, showsIndicators: false) {
-                    GlassEffectContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Menu {
-                                ForEach(MailboxBucket.allCases, id: \.self) { bucket in
-                                    Button {
-                                        mailbox = bucket
-                                    } label: {
-                                        if mailbox == bucket {
-                                            Label(bucket.rawValue, systemImage: "checkmark")
-                                        } else {
-                                            Text(bucket.rawValue)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                inboxChipLabel(mailbox.rawValue, isActive: mailbox != .inbox, hasDropdown: true)
-                            }
-
-                            LiquidGlassFilterPill(title: "Focused", isActive: focusedOnly, hasDropdown: false) {
-                                focusedOnly.toggle()
-                            }
-
-                            LiquidGlassFilterPill(title: "Unread", isActive: unreadOnly, hasDropdown: false) {
-                                unreadOnly.toggle()
-                            }
-
-                            LiquidGlassFilterPill(
-                                title: repositoryChipTitle,
-                                isActive: !selectedRepositories.isEmpty,
-                                hasDropdown: true
-                            ) {
-                                showRepositoryFilterSheet = true
-                            }
-
-                            Menu {
-                                ForEach(ReasonFilter.allCases, id: \.self) { rf in
-                                    Button(rf.rawValue) { reasonFilter = rf }
-                                }
-                            } label: {
-                                inboxChipLabel(
-                                    reasonFilter == .all ? "Reason" : reasonFilter.rawValue,
-                                    isActive: reasonFilter != .all,
-                                    hasDropdown: true
-                                )
-                            }
-
-                            Menu {
-                                ForEach(TypeFilter.allCases, id: \.self) { tf in
-                                    Button(tf.rawValue) { typeFilter = tf }
-                                }
-                            } label: {
-                                inboxChipLabel(
-                                    typeFilter == .all ? "Type" : typeFilter.rawValue,
-                                    isActive: typeFilter != .all,
-                                    hasDropdown: true
-                                )
-                            }
-
-                            if hasDirtyFilters {
-                                Button {
-                                    HapticFeedback.selection()
-                                    focusedOnly = false
-                                    unreadOnly = false
-                                    selectedRepositories.removeAll()
-                                    reasonFilter = .all
-                                    typeFilter = .all
-                                } label: {
-                                    Text("Reset")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(PrimerPalette.fgAccent)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                    }
-                }
-
-                Divider().background(PrimerPalette.hairline)
-
-                if isLoading && threads.isEmpty {
+                if !sessionStore.isAuthenticated {
                     Spacer()
-                    ProgressView()
-                    Spacer()
-                } else if filteredThreads.isEmpty {
-                    // ScrollView so pull-to-refresh ALWAYS works even when Inbox is empty!
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            NativeBrandIcon(name: hasDirtyFilters ? "ghui-illustration-inbox-filter" : "ghui-illustration-done", size: 88, tinted: false)
-                            Text(hasDirtyFilters ? "No notifications" : "All caught up!")
-                                .font(.headline)
-                                .foregroundStyle(PrimerPalette.fgDefault)
-                            Text(
-                                hasDirtyFilters
-                                    ? "Use fewer search filters or reset all filters."
-                                    : "Take a break, write some code, and do what you do best."
-                            )
+                    VStack(spacing: 16) {
+                        NativeBrandIcon(name: "ghui-illustration-inbox-filter", size: 96, tinted: false)
+                        Text("Sign in for Live Notifications")
+                            .font(ZitTypography.title(21))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        Text("GitHub Inbox notifications require an authenticated Keychain token with `notifications` scope.")
                             .font(.subheadline)
                             .foregroundStyle(PrimerPalette.fgMuted)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 32)
-
-                            if hasDirtyFilters {
-                                Button("Reset all filters") {
-                                    focusedOnly = false
-                                    unreadOnly = false
-                                    selectedRepositories.removeAll()
-                                    reasonFilter = .all
-                                    typeFilter = .all
-                                }
-                                .buttonStyle(.glass)
-                            }
+                        Button("Connect GitHub Token") {
+                            showAuthSheet = true
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 90)
+                        .buttonStyle(.glassProminent)
                     }
-                    .refreshable {
-                        await loadInbox()
-                    }
+                    Spacer()
                 } else {
-                    List {
-                        ForEach(filteredThreads) { thread in
-                            Button {
-                                openThread(thread)
-                            } label: {
-                                notificationRow(thread)
-                            }
-                            .listRowBackground(PrimerPalette.canvasPrimary)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button {
-                                    Task {
-                                        sessionStore.markNotificationDone(thread.id, done: mailbox != .done)
-                                        if mailbox != .done {
-                                            try? await GitHubAPIClient.shared.markNotificationThreadDone(threadID: thread.id)
-                                        }
-                                        await sessionStore.refreshUnreadBadge()
-                                    }
-                                } label: {
-                                    Label(mailbox == .done ? "Move to Inbox" : "Done", systemImage: mailbox == .done ? "tray.and.arrow.down" : "checkmark")
-                                }
-                                .tint(PrimerPalette.fgDone)
+                    filterPillsRow
+                        .disabled(isSelecting)
+                        .opacity(isSelecting ? 0.42 : 1.0)
 
+                    Divider().background(PrimerPalette.hairline)
+
+                    if isLoading && threads.isEmpty {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    } else if filteredThreads.isEmpty {
+                        ScrollView {
+                            VStack(spacing: 14) {
+                                NativeBrandIcon(name: hasDirtyFilters ? "ghui-illustration-inbox-filter" : "ghui-illustration-done", size: 88, tinted: false)
+                                Text(hasDirtyFilters ? "No notifications" : "All caught up!")
+                                    .font(.headline)
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Text(
+                                    hasDirtyFilters
+                                        ? "Use fewer search filters or reset all filters."
+                                        : "Take a break, write some code, and do what you do best."
+                                )
+                                .font(.subheadline)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 32)
+
+                                if hasDirtyFilters {
+                                    Button("Reset all filters") {
+                                        focusedOnly = false
+                                        unreadOnly = false
+                                        selectedRepositories.removeAll()
+                                        reasonFilter = .all
+                                        typeFilter = .all
+                                    }
+                                    .buttonStyle(.glass)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 90)
+                        }
+                        .refreshable {
+                            await loadInbox()
+                        }
+                    } else {
+                        List {
+                            ForEach(filteredThreads) { thread in
                                 Button {
-                                    Task {
-                                        try? await GitHubAPIClient.shared.markNotificationThreadRead(threadID: thread.id)
-                                        if let idx = threads.firstIndex(where: { $0.id == thread.id }) {
-                                            threads[idx].isUnread.toggle()
+                                    if isSelecting {
+                                        HapticFeedback.selection()
+                                        if selectedThreadIDs.contains(thread.id) {
+                                            selectedThreadIDs.remove(thread.id)
+                                        } else {
+                                            selectedThreadIDs.insert(thread.id)
                                         }
-                                        await sessionStore.refreshUnreadBadge()
+                                    } else {
+                                        openThread(thread)
                                     }
                                 } label: {
-                                    Label(thread.isUnread ? "Read" : "Unread", systemImage: "circle.fill")
+                                    notificationRow(thread)
                                 }
-                                .tint(PrimerPalette.fgAccent)
-                            }
-                            .swipeActions(edge: .leading) {
-                                let saved = sessionStore.savedNotificationIDs.contains(thread.id)
-                                Button {
-                                    sessionStore.toggleSavedNotification(thread.id)
-                                } label: {
-                                    Label(saved ? "Unsave" : "Save", systemImage: saved ? "bookmark.slash" : "bookmark")
+                                .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                                .listRowBackground(
+                                    selectedThreadIDs.contains(thread.id) && isSelecting
+                                        ? PrimerPalette.bgAccentMuted.opacity(0.35)
+                                        : PrimerPalette.canvasPrimary
+                                )
+                                .swipeActions(edge: .trailing, allowsFullSwipe: !isSelecting) {
+                                    if !isSelecting {
+                                        Button {
+                                            Task {
+                                                sessionStore.markNotificationDone(thread.id, done: mailbox != .done)
+                                                if mailbox != .done {
+                                                    try? await GitHubAPIClient.shared.markNotificationThreadDone(threadID: thread.id)
+                                                }
+                                                await sessionStore.refreshUnreadBadge()
+                                            }
+                                        } label: {
+                                            Label(mailbox == .done ? "Move to Inbox" : "Done", systemImage: mailbox == .done ? "tray.and.arrow.down" : "checkmark")
+                                        }
+                                        .tint(PrimerPalette.fgDone)
+
+                                        Button {
+                                            Task {
+                                                try? await GitHubAPIClient.shared.markNotificationThreadRead(threadID: thread.id)
+                                                if let idx = threads.firstIndex(where: { $0.id == thread.id }) {
+                                                    threads[idx].isUnread.toggle()
+                                                }
+                                                await sessionStore.refreshUnreadBadge()
+                                            }
+                                        } label: {
+                                            Label(thread.isUnread ? "Read" : "Unread", systemImage: "circle.fill")
+                                        }
+                                        .tint(PrimerPalette.fgAccent)
+                                    }
                                 }
-                                .tint(PrimerPalette.fgAttention)
+                                .swipeActions(edge: .leading) {
+                                    if !isSelecting {
+                                        let saved = sessionStore.savedNotificationIDs.contains(thread.id)
+                                        Button {
+                                            sessionStore.toggleSavedNotification(thread.id)
+                                        } label: {
+                                            Label(saved ? "Unsave" : "Save", systemImage: saved ? "bookmark.slash" : "bookmark")
+                                        }
+                                        .tint(PrimerPalette.fgAttention)
+                                    }
+                                }
                             }
                         }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .refreshable {
-                        await loadInbox()
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .refreshable {
+                            await loadInbox()
+                        }
                     }
                 }
+            }
+
+            if isSelecting {
+                multiSelectBottomToolbar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .background(PrimerPalette.canvasPrimary)
         .toolbar(.hidden, for: .navigationBar)
+        .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
         .sheet(isPresented: $showAuthSheet) {
             AuthenticationSheetView()
         }
@@ -352,6 +297,211 @@ struct InboxNotificationsView: View {
         .task(id: "\(sessionStore.isAuthenticated)-\(reasonFilter == .participating)") {
             guard sessionStore.isAuthenticated else { return }
             await loadInbox()
+        }
+    }
+
+    // MARK: - Top Header (`Select` / `Cancel` + `Select all` + `Inbox` / `Select Items`)
+
+    private var topNavigationAndTitleHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if isSelecting {
+                    Button {
+                        HapticFeedback.tap()
+                        withAnimation(FluidMotion.snappy) {
+                            isSelecting = false
+                            selectedThreadIDs.removeAll()
+                        }
+                    } label: {
+                        Text("Cancel")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel Selection")
+
+                    Spacer()
+
+                    Button {
+                        HapticFeedback.selection()
+                        if allVisibleSelected {
+                            selectedThreadIDs.removeAll()
+                        } else {
+                            selectedThreadIDs = Set(filteredThreads.map(\.id))
+                        }
+                    } label: {
+                        Text(allVisibleSelected ? "Deselect all" : "Select all")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(allVisibleSelected ? "Deselect all" : "Select all")
+                } else {
+                    if sessionStore.isAuthenticated {
+                        Button {
+                            HapticFeedback.tap()
+                            withAnimation(FluidMotion.snappy) {
+                                selectedThreadIDs.removeAll()
+                                isSelecting = true
+                            }
+                        } label: {
+                            Text("Select")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(filteredThreads.isEmpty ? PrimerPalette.fgSubtle : PrimerPalette.fgDefault)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(filteredThreads.isEmpty)
+                        .accessibilityLabel("Select Notifications")
+                    }
+
+                    Spacer()
+                }
+            }
+
+            Text(
+                isSelecting
+                    ? (selectedThreadIDs.isEmpty ? "Select Items" : "\(selectedThreadIDs.count) Selected")
+                    : mailbox.rawValue
+            )
+            .font(ZitTypography.display(34))
+            .foregroundStyle(PrimerPalette.fgDefault)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Filter Pills Bar (`Inbox ⌄` | `Focused` | `Unread` | `Repository ⌄` | `Reason ⌄` | `Type ⌄`)
+
+    private var filterPillsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(MailboxBucket.allCases, id: \.self) { bucket in
+                            Button {
+                                mailbox = bucket
+                            } label: {
+                                if mailbox == bucket {
+                                    Label(bucket.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(bucket.rawValue)
+                                }
+                            }
+                        }
+                    } label: {
+                        inboxChipLabel(mailbox.rawValue, isActive: mailbox != .inbox, hasDropdown: true)
+                    }
+
+                    LiquidGlassFilterPill(title: "Focused", isActive: focusedOnly, hasDropdown: false) {
+                        focusedOnly.toggle()
+                    }
+
+                    LiquidGlassFilterPill(title: "Unread", isActive: unreadOnly, hasDropdown: false) {
+                        unreadOnly.toggle()
+                    }
+
+                    LiquidGlassFilterPill(
+                        title: repositoryChipTitle,
+                        isActive: !selectedRepositories.isEmpty,
+                        hasDropdown: true
+                    ) {
+                        showRepositoryFilterSheet = true
+                    }
+
+                    Menu {
+                        ForEach(ReasonFilter.allCases, id: \.self) { rf in
+                            Button(rf.rawValue) { reasonFilter = rf }
+                        }
+                    } label: {
+                        inboxChipLabel(
+                            reasonFilter == .all ? "Reason" : reasonFilter.rawValue,
+                            isActive: reasonFilter != .all,
+                            hasDropdown: true
+                        )
+                    }
+
+                    Menu {
+                        ForEach(TypeFilter.allCases, id: \.self) { tf in
+                            Button(tf.rawValue) { typeFilter = tf }
+                        }
+                    } label: {
+                        inboxChipLabel(
+                            typeFilter == .all ? "Type" : typeFilter.rawValue,
+                            isActive: typeFilter != .all,
+                            hasDropdown: true
+                        )
+                    }
+
+                    if hasDirtyFilters {
+                        Button {
+                            HapticFeedback.selection()
+                            focusedOnly = false
+                            unreadOnly = false
+                            selectedRepositories.removeAll()
+                            reasonFilter = .all
+                            typeFilter = .all
+                        } label: {
+                            Text("Reset")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    // MARK: - Bottom Floating Liquid Glass Action Capsules (`photo_12_2026-12-01_03-13-41.jpg`)
+
+    private var multiSelectBottomToolbar: some View {
+        let hasSelection = !selectedThreadIDs.isEmpty
+        return GlassEffectContainer(spacing: 14) {
+            HStack(spacing: 14) {
+                Button {
+                    Task { await performBatchReadToggle() }
+                } label: {
+                    Text(selectedThreadsAreAllRead ? "Mark as Unread" : "Mark as Read")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(hasSelection ? PrimerPalette.fgDefault : PrimerPalette.fgMuted)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .buttonStyle(TactilePressStyle())
+                .disabled(!hasSelection)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    Task { await performBatchDone() }
+                } label: {
+                    Text(mailbox == .done ? "Move to Inbox" : "Mark as Done")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(hasSelection ? PrimerPalette.fgDefault : PrimerPalette.fgMuted)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .buttonStyle(TactilePressStyle())
+                .disabled(!hasSelection)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+            .padding(.top, 8)
         }
     }
 
@@ -384,75 +534,146 @@ struct InboxNotificationsView: View {
         )
     }
 
+    // MARK: - Notification Row (`photo_6` & `photo_12` of `03-13-41`)
+
     private func notificationRow(_ thread: GitHubNotificationThread) -> some View {
-        let iconSpec = thread.nativeIconSpec
         let saved = sessionStore.savedNotificationIDs.contains(thread.id)
+        let isChecked = selectedThreadIDs.contains(thread.id)
+        let avatarURL = thread.summaryActorAvatarURL
+            ?? thread.repoOwnerAvatarURL
+            ?? URL(string: "https://github.com/\(thread.repoOwner).png?size=64")
 
-        return HStack(alignment: .top, spacing: 12) {
-            ZStack(alignment: .topLeading) {
-                OcticonView(name: iconSpec.octicon, size: 18)
-                    .foregroundStyle(iconSpec.color)
-                    .padding(.top, 2)
-
-                if thread.isUnread {
-                    Circle()
-                        .fill(PrimerPalette.fgAccent)
-                        .frame(width: 7.5, height: 7.5)
-                        .offset(x: -5, y: 0)
+        return HStack(alignment: .center, spacing: 14) {
+            if isSelecting {
+                ZStack {
+                    if isChecked {
+                        Circle()
+                            .fill(PrimerPalette.fgAccent)
+                            .frame(width: 22, height: 22)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Circle()
+                            .strokeBorder(PrimerPalette.fgSubtle, lineWidth: 1.6)
+                            .frame(width: 22, height: 22)
+                    }
                 }
+                .transition(.scale.combined(with: .opacity))
             }
-            .frame(width: 22)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(
-                        thread.subjectNumber != nil
-                            ? "\(thread.repoOwner)/\(thread.repoName) #\(thread.subjectNumber!)"
-                            : "\(thread.repoOwner)/\(thread.repoName)"
-                    )
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                    .lineLimit(1)
+            HStack(alignment: .top, spacing: 14) {
+                // Left Status Icon + Stacked Unread Blue Dot (`photo_6_2026-12-01_03-13-41.jpg`)
+                VStack(spacing: 8) {
+                    statusLeadingBadge(for: thread)
+                        .padding(.top, 2)
 
-                    Spacer()
+                    if thread.isUnread {
+                        Circle()
+                            .fill(Color(red: 0.220, green: 0.545, blue: 0.992))
+                            .frame(width: 9, height: 9)
+                    }
+                }
+                .frame(width: 22)
 
-                    if saved {
-                        Image(systemName: "bookmark.fill")
-                            .font(.caption2)
-                            .foregroundStyle(PrimerPalette.fgAttention)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(
+                            thread.subjectNumber != nil
+                                ? "\(thread.repoOwner) / \(thread.repoName) #\(thread.subjectNumber!)"
+                                : "\(thread.repoOwner) / \(thread.repoName)"
+                        )
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .lineLimit(1)
+
+                        Spacer()
+
+                        if saved {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption2)
+                                .foregroundStyle(PrimerPalette.fgAttention)
+                        }
+
+                        Text(RelativeTimeFormatter.compactString(from: thread.updatedAt))
+                            .font(.system(size: 14))
+                            .foregroundStyle(PrimerPalette.fgMuted)
                     }
 
-                    Text(RelativeTimeFormatter.compactString(from: thread.updatedAt))
-                        .font(.system(size: 13))
-                        .foregroundStyle(PrimerPalette.fgMuted)
+                    Text(thread.subjectTitle)
+                        .font(.system(size: 16, weight: thread.isUnread ? .semibold : .medium))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .multilineTextAlignment(.leading)
+
+                    // 3rd-line circular actor avatar + summary (`"The run for main has failed."` / comment preview)
+                    HStack(spacing: 7) {
+                        AsyncImage(url: avatarURL) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Circle().fill(PrimerPalette.canvasCard)
+                            }
+                        }
+                        .frame(width: 18, height: 18)
+                        .clipShape(.circle)
+
+                        Text(thread.effectiveSummaryLine)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .lineLimit(1)
+                    }
+                    .padding(.top, 1)
                 }
-
-                Text(thread.subjectTitle)
-                    .font(.system(size: 15.5, weight: thread.isUnread ? .semibold : .regular))
-                    .foregroundStyle(PrimerPalette.fgDefault)
-                    .multilineTextAlignment(.leading)
-
-                Text(Self.humanizeReason(thread.reason, subjectType: thread.subjectType))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(PrimerPalette.fgSubtle)
             }
         }
-        .padding(.vertical, 4)
+        .contentShape(.rect)
     }
 
-    private static func humanizeReason(_ raw: String, subjectType: String) -> String {
-        switch raw.lowercased() {
-        case "ci_activity": "CI workflow activity"
-        case "review_requested": "Review requested"
-        case "team_mention": "Team mentioned"
-        case "security_alert": "Security alert"
-        case "assign": "Assigned to you"
-        case "mention": "Mentioned"
-        case "author": "Author"
-        case "state_change": "State changed"
-        default: raw.replacingOccurrences(of: "_", with: " ").capitalized
+    @ViewBuilder
+    private func statusLeadingBadge(for thread: GitHubNotificationThread) -> some View {
+        let effectiveState: GitHubNotificationThread.SubjectVisualState = {
+            if thread.subjectType == "CheckSuite" && thread.visualState == .open {
+                return GitHubNotificationThread.inferCheckSuiteState(from: thread.subjectTitle)
+            }
+            return thread.visualState
+        }()
+
+        switch effectiveState {
+        case .ciFailed:
+            ZStack {
+                Circle()
+                    .fill(Color(red: 0.945, green: 0.325, blue: 0.298))
+                    .frame(width: 20, height: 20)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .black))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        case .ciSucceeded:
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgOpen)
+                    .frame(width: 20, height: 20)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9.5, weight: .black))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        case .ciCancelled:
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgMuted)
+                    .frame(width: 20, height: 20)
+                Image(systemName: "slash.circle")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        default:
+            let spec = thread.nativeIconSpec
+            OcticonView(name: spec.octicon, size: 19)
+                .foregroundStyle(spec.color)
         }
     }
+
+    // MARK: - Actions
 
     private func loadInbox() async {
         isLoading = true
@@ -465,15 +686,43 @@ struct InboxNotificationsView: View {
         isLoading = false
     }
 
-    private func markAllVisibleRead() async {
-        for item in filteredThreads where item.isUnread {
-            try? await GitHubAPIClient.shared.markNotificationThreadRead(threadID: item.id)
-            if let idx = threads.firstIndex(where: { $0.id == item.id }) {
-                threads[idx].isUnread = false
+    private func performBatchReadToggle() async {
+        let targetUnread = selectedThreadsAreAllRead
+        let ids = selectedThreadIDs
+        for id in ids {
+            if let idx = threads.firstIndex(where: { $0.id == id }) {
+                threads[idx].isUnread = targetUnread
+            }
+            if !targetUnread {
+                try? await GitHubAPIClient.shared.markNotificationThreadRead(threadID: id)
             }
         }
-        await sessionStore.refreshUnreadBadge()
         HapticFeedback.success()
+        withAnimation(FluidMotion.snappy) {
+            selectedThreadIDs.removeAll()
+            isSelecting = false
+        }
+        await sessionStore.refreshUnreadBadge()
+    }
+
+    private func performBatchDone() async {
+        let markDone = (mailbox != .done)
+        let ids = selectedThreadIDs
+        for id in ids {
+            sessionStore.markNotificationDone(id, done: markDone)
+            if markDone {
+                if let idx = threads.firstIndex(where: { $0.id == id }) {
+                    threads[idx].isUnread = false
+                }
+                try? await GitHubAPIClient.shared.markNotificationThreadDone(threadID: id)
+            }
+        }
+        HapticFeedback.success()
+        withAnimation(FluidMotion.snappy) {
+            selectedThreadIDs.removeAll()
+            isSelecting = false
+        }
+        await sessionStore.refreshUnreadBadge()
     }
 
     private func openThread(_ t: GitHubNotificationThread) {

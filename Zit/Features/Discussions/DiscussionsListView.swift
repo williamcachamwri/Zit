@@ -178,71 +178,105 @@ struct DiscussionsListView: View {
 struct DiscussionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State var discussion: GitHubDiscussion
+    @Binding var navigationPath: NavigationPath
     @State private var comments: [GitHubDiscussionComment] = []
     @State private var isLoading: Bool = true
+    @State private var showReplySheet: Bool = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("\(discussion.categoryEmoji) \(discussion.categoryName)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(PrimerPalette.fgAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(PrimerPalette.canvasElevated, in: .capsule)
-                        Spacer()
-                        DiscussionUpvotePill(count: discussion.upvoteCount, isUpvoted: discussion.viewerHasUpvoted)
+        ZStack(alignment: .bottomTrailing) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("\(discussion.categoryEmoji) \(discussion.categoryName)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(PrimerPalette.canvasElevated, in: .capsule)
+                            Spacer()
+                            DiscussionUpvotePill(count: discussion.upvoteCount, isUpvoted: discussion.viewerHasUpvoted)
+                        }
+
+                        Text(discussion.title)
+                            .font(ZitTypography.title(22))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+
+                        Text("Started by @\(discussion.authorLogin) in \(discussion.repoOwner)/\(discussion.repoName)")
+                            .font(.footnote)
+                            .foregroundStyle(PrimerPalette.fgMuted)
                     }
 
-                    Text(discussion.title)
-                        .font(ZitTypography.title(22))
+                    Divider().background(PrimerPalette.hairline)
+
+                    if !discussion.bodyMarkdown.isEmpty {
+                        GitHubMarkdownView(
+                            markdown: discussion.bodyMarkdown,
+                            bodyHTML: discussion.bodyHTML,
+                            owner: discussion.repoOwner,
+                            repo: discussion.repoName,
+                            onOpenRoute: { navigationPath.append($0) }
+                        )
+                    }
+
+                    Divider().background(PrimerPalette.hairline)
+
+                    Text("Replies (\(comments.count))")
+                        .font(.headline)
                         .foregroundStyle(PrimerPalette.fgDefault)
 
-                    Text("Started by @\(discussion.authorLogin) in \(discussion.repoOwner)/\(discussion.repoName)")
-                        .font(.footnote)
-                        .foregroundStyle(PrimerPalette.fgMuted)
-                }
-
-                Divider().background(PrimerPalette.hairline)
-
-                if !discussion.bodyMarkdown.isEmpty {
-                    GitHubMarkdownView(markdown: discussion.bodyMarkdown)
-                }
-
-                Divider().background(PrimerPalette.hairline)
-
-                Text("Replies (\(comments.count))")
-                    .font(.headline)
-                    .foregroundStyle(PrimerPalette.fgDefault)
-
-                if isLoading {
-                    ProgressView()
-                } else {
-                    ForEach(comments) { c in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("@\(c.authorLogin)")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(PrimerPalette.fgDefault)
-                                if c.isAnswer {
-                                    ChecksStatusRowPill(label: "Accepted Answer", state: .passing)
+                    if isLoading {
+                        ProgressView()
+                    } else {
+                        ForEach(comments) { c in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("@\(c.authorLogin)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(PrimerPalette.fgDefault)
+                                    if c.isAnswer {
+                                        ChecksStatusRowPill(label: "Accepted Answer", state: .passing)
+                                    }
+                                    Spacer()
+                                    Text(RelativeTimeFormatter.compactString(from: c.createdAt))
+                                        .font(.caption)
+                                        .foregroundStyle(PrimerPalette.fgMuted)
                                 }
-                                Spacer()
-                                Text(RelativeTimeFormatter.compactString(from: c.createdAt))
-                                    .font(.caption)
-                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                GitHubMarkdownView(
+                                    markdown: c.bodyMarkdown,
+                                    bodyHTML: c.bodyHTML,
+                                    owner: discussion.repoOwner,
+                                    repo: discussion.repoName,
+                                    onOpenRoute: { navigationPath.append($0) }
+                                )
                             }
-                            GitHubMarkdownView(markdown: c.bodyMarkdown)
+                            .padding(14)
+                            .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14))
                         }
-                        .padding(14)
-                        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
+                .padding(16)
+                .padding(.bottom, 110)
             }
-            .padding(16)
-            .padding(.bottom, 90)
+
+            Button {
+                HapticFeedback.tap()
+                showReplySheet = true
+            } label: {
+                HStack(spacing: 7) {
+                    OcticonView(name: "comment", size: 16)
+                    Text("Reply")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .foregroundStyle(PrimerPalette.fgDefault)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            .buttonStyle(TactilePressStyle())
+            .padding(.trailing, 16)
+            .padding(.bottom, 16)
         }
         .background(PrimerPalette.canvasPrimary)
         .navigationTitle("#\(discussion.number)")
@@ -252,6 +286,18 @@ struct DiscussionDetailView: View {
             ToolbarItem(placement: .topBarLeading) {
                 NativeToolbarBackButton { dismiss() }
             }
+        }
+        .sheet(isPresented: $showReplySheet) {
+            NativeCommentComposerSheet(
+                owner: discussion.repoOwner,
+                repo: discussion.repoName,
+                number: discussion.number,
+                contextTitle: discussion.title,
+                mode: .discussionReply(discussionNodeID: discussion.id),
+                onPostedDiscussionComment: { reply in
+                    comments.append(reply)
+                }
+            )
         }
         .refreshable {
             comments = await GitHubAPIClient.shared.fetchDiscussionComments(

@@ -6,6 +6,8 @@ struct PullRequestsListView: View {
     let login: String
     var filterPreset: String? = nil
     var repoScope: String? = nil
+    var customQuery: String? = nil
+    var customTitle: String? = nil
     @Binding var navigationPath: NavigationPath
 
     @State private var stateFilter: String = "open" // open, closed, all
@@ -101,7 +103,7 @@ struct PullRequestsListView: View {
             }
         }
         .background(PrimerPalette.canvasPrimary)
-        .navigationTitle("Pull Requests")
+        .navigationTitle(customTitle ?? "Pull Requests")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
@@ -258,17 +260,21 @@ struct PullRequestsListView: View {
         if let repoScope, !repoScope.isEmpty {
             q += " repo:\(repoScope)"
         }
-        let roleQual = roleFilter.qualifier(for: login)
-        if !roleQual.isEmpty {
-            q += " \(roleQual)"
-        } else if repoScope == nil && !login.isEmpty {
-            q += " involves:\(login)"
-        }
-        if stateFilter != "all" {
-            q += " is:\(stateFilter)"
-        }
-        if visibilityFilter != "all" && repoScope == nil {
-            q += " is:\(visibilityFilter)"
+        if let customQuery, !customQuery.isEmpty {
+            q += " \(customQuery)"
+        } else {
+            let roleQual = roleFilter.qualifier(for: login)
+            if !roleQual.isEmpty {
+                q += " \(roleQual)"
+            } else if repoScope == nil && !login.isEmpty {
+                q += " involves:\(login)"
+            }
+            if stateFilter != "all" {
+                q += " is:\(stateFilter)"
+            }
+            if visibilityFilter != "all" && repoScope == nil {
+                q += " is:\(visibilityFilter)"
+            }
         }
         if !searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             q += " \(searchKeyword)"

@@ -555,11 +555,19 @@ struct RepoReleasesView: View {
                             }
                         }
 
-                        if !hero.bodyMarkdown.isEmpty {
+                        if !hero.bodyMarkdown.isEmpty || !(hero.bodyHTML?.isEmpty ?? true) {
                             GitHubMarkdownView(
                                 markdown: hero.bodyMarkdown,
+                                bodyHTML: hero.bodyHTML,
+                                owner: owner,
+                                repo: name,
                                 collapsible: !expandHeroNotes,
-                                collapsedMaxHeight: 280
+                                collapsedMaxHeight: 280,
+                                collapseButtonLabel: "View Release Details",
+                                collapseTrailingChevron: true,
+                                onOpenRoute: { route in
+                                    navigationPath.append(route)
+                                }
                             )
                         }
 
@@ -688,115 +696,1365 @@ struct RepoReleasesView: View {
     }
 }
 
-// MARK: - GitHub Actions Workflow Runs
+// MARK: - 100% IPA `Actions.framework` Suite (`RepoActionsListView` + `WorkflowRunDetailView` + `WorkflowJobStepsAndLogsView` + `DispatchWorkflowSheet`)
 
 struct RepoActionsListView: View {
     @Environment(\.dismiss) private var dismiss
     let owner: String
     let name: String
+    @Binding var navigationPath: NavigationPath
+
+    @State private var workflows: [RepositoryWorkflowDefinition] = []
+    @State private var selectedWorkflow: RepositoryWorkflowDefinition? = nil
+    @State private var eventFilter: String = "All"
+    @State private var statusFilter: String = "All"
+    @State private var branchFilter: String = "All"
+    @State private var availableBranches: [String] = []
 
     @State private var runs: [RepositoryWorkflowRun] = []
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
 
+    @State private var showWorkflowPickerSheet: Bool = false
+    @State private var dispatchConfig: (hasDispatch: Bool, inputs: [WorkflowDispatchInputSpec]) = (false, [])
+    @State private var showDispatchSheet: Bool = false
+    @State private var statusToast: String?
+
+    private let eventOptions = ["All", "push", "pull_request", "workflow_dispatch", "release", "schedule", "dynamic"]
+    private let statusOptions: [(key: String, label: String)] = [
+        ("All", "All statuses"),
+        ("success", "Success"),
+        ("failure", "Failure"),
+        ("in_progress", "In progress"),
+        ("queued", "Queued"),
+        ("cancelled", "Cancelled"),
+        ("skipped", "Skipped"),
+    ]
+
+    private var hasActiveFilters: Bool {
+        selectedWorkflow != nil || eventFilter != "All" || statusFilter != "All" || branchFilter != "All"
+    }
+
     var body: some View {
-        ScrollView {
-            if isLoading && runs.isEmpty {
-                ProgressView()
-                    .padding(.top, 80)
-                    .frame(maxWidth: .infinity)
-            } else if runs.isEmpty {
-                ContentUnavailableView("No Workflow Runs", systemImage: "bolt.horizontal.circle", description: Text(errorMessage ?? "No GitHub Actions runs recorded for \(owner)/\(name)."))
-                    .padding(.top, 60)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(runs.enumerated()), id: \.element.id) { idx, run in
-                        HStack(alignment: .top, spacing: 12) {
-                            workflowIcon(for: run)
-                                .padding(.top, 3)
+        VStack(spacing: 0) {
+            // Filter Bar (`All workflows ⌄` | `Event ⌄` | `Status ⌄` | `Branch ⌄`)
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        LiquidGlassFilterPill(
+                            title: selectedWorkflow?.name ?? "All workflows",
+                            isActive: selectedWorkflow != nil,
+                            hasDropdown: true,
+                            leadingOcticon: "workflow"
+                        ) {
+                            showWorkflowPickerSheet = true
+                        }
 
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack {
-                                    Text("\(run.name) #\(run.runNumber)")
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                    Spacer()
-                                    Text(RelativeTimeFormatter.compactString(from: run.createdAt))
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(PrimerPalette.fgMuted)
-                                }
-
-                                Text(run.displayTitle)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(PrimerPalette.fgDefault)
-
-                                HStack(spacing: 8) {
-                                    BranchRefPill(refText: run.headBranch)
-                                    Text("by \(run.actorLogin) · \(run.headSHA)")
-                                        .font(.caption)
-                                        .foregroundStyle(PrimerPalette.fgMuted)
+                        Menu {
+                            ForEach(eventOptions, id: \.self) { ev in
+                                Button(ev == "All" ? "All events" : ev.replacingOccurrences(of: "_", with: " ")) {
+                                    eventFilter = ev
                                 }
                             }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            if let u = run.htmlURL { UIApplication.shared.open(u) }
+                        } label: {
+                            actionsFilterPill(
+                                eventFilter == "All" ? "Event" : eventFilter.replacingOccurrences(of: "_", with: " "),
+                                isActive: eventFilter != "All"
+                            )
                         }
 
-                        if idx + 1 < runs.count {
-                            Divider().background(PrimerPalette.hairline).padding(.leading, 46)
+                        Menu {
+                            ForEach(statusOptions, id: \.key) { opt in
+                                Button(opt.label) {
+                                    statusFilter = opt.key
+                                }
+                            }
+                        } label: {
+                            let label = statusOptions.first(where: { $0.key == statusFilter })?.label ?? "Status"
+                            actionsFilterPill(statusFilter == "All" ? "Status" : label, isActive: statusFilter != "All")
+                        }
+
+                        Menu {
+                            Button("All branches") { branchFilter = "All" }
+                            ForEach(availableBranches, id: \.self) { b in
+                                Button(b) { branchFilter = b }
+                            }
+                        } label: {
+                            actionsFilterPill(branchFilter == "All" ? "Branch" : branchFilter, isActive: branchFilter != "All")
+                        }
+
+                        if hasActiveFilters {
+                            Button {
+                                HapticFeedback.selection()
+                                selectedWorkflow = nil
+                                eventFilter = "All"
+                                statusFilter = "All"
+                                branchFilter = "All"
+                            } label: {
+                                Text("Reset")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(PrimerPalette.fgAccent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                            }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
-                .padding(.bottom, 100)
+            }
+
+            Divider().background(PrimerPalette.hairline)
+
+            // Disabled Workflow or `workflow_dispatch` Banner (`Actions.framework` parity!)
+            if let wf = selectedWorkflow, wf.state.lowercased() != "active" {
+                HStack(spacing: 10) {
+                    OcticonView(name: "alert", size: 15)
+                        .foregroundStyle(PrimerPalette.fgAttention)
+                    Text("This workflow is currently disabled (\(wf.state.replacingOccurrences(of: "_", with: " "))).")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(PrimerPalette.fgAttention)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(PrimerPalette.bgAttentionMuted)
+                Divider().background(PrimerPalette.hairline)
+            } else if selectedWorkflow != nil && dispatchConfig.hasDispatch {
+                HStack(spacing: 12) {
+                    OcticonView(name: "info", size: 15)
+                        .foregroundStyle(PrimerPalette.fgAccent)
+                    Text("This workflow has a workflow_dispatch event trigger.")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        HapticFeedback.tap()
+                        showDispatchSheet = true
+                    } label: {
+                        Text("Run workflow")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(PrimerPalette.fgOpen, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(TactilePressStyle())
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(PrimerPalette.bgAccentMuted.opacity(0.65))
+                Divider().background(PrimerPalette.hairline)
+            }
+
+            if let statusToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(PrimerPalette.fgOpen)
+                    Text(statusToast)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(PrimerPalette.canvasElevated)
+                Divider().background(PrimerPalette.hairline)
+            }
+
+            ScrollView {
+                if isLoading && runs.isEmpty {
+                    ProgressView()
+                        .padding(.top, 80)
+                        .frame(maxWidth: .infinity)
+                } else if runs.isEmpty {
+                    ContentUnavailableView(
+                        "No Workflow Runs",
+                        systemImage: "bolt.horizontal.circle",
+                        description: Text(errorMessage ?? (hasActiveFilters ? "No workflow runs match the selected filters." : "No GitHub Actions runs recorded for \(owner)/\(name)."))
+                    )
+                    .padding(.top, 60)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(runs.enumerated()), id: \.element.id) { idx, run in
+                            Button {
+                                HapticFeedback.tap()
+                                navigationPath.append(ZitRoute.workflowRunDetail(owner: owner, name: name, run: run))
+                            } label: {
+                                workflowRunRow(run)
+                            }
+                            .buttonStyle(TactilePressStyle(pressedScale: 0.992))
+
+                            if idx + 1 < runs.count {
+                                Divider().background(PrimerPalette.hairline).padding(.leading, 50)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 100)
+                }
+            }
+            .refreshable {
+                await loadRuns(bypassCache: true)
             }
         }
         .background(PrimerPalette.canvasPrimary)
-        .navigationTitle("Actions")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NativeToolbarBackButton { dismiss() }
             }
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(selectedWorkflow?.name ?? "Actions")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .lineLimit(1)
+                    Text("\(owner)/\(name)")
+                        .font(.caption)
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                }
+            }
+            if let wf = selectedWorkflow, !wf.path.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        navigationPath.append(
+                            ZitRoute.repoCodeFile(
+                                owner: owner,
+                                name: name,
+                                branch: branchFilter == "All" ? (availableBranches.first ?? "main") : branchFilter,
+                                path: wf.path
+                            )
+                        )
+                    } label: {
+                        OcticonView(name: "file-code", size: 17)
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                    }
+                    .accessibilityLabel("View Workflow YAML")
+                }
+            }
         }
-        .refreshable {
-            await loadRuns(bypassCache: true)
+        .sheet(isPresented: $showWorkflowPickerSheet) {
+            WorkflowPickerSheet(
+                workflows: workflows,
+                selectedWorkflow: $selectedWorkflow
+            )
+        }
+        .sheet(isPresented: $showDispatchSheet) {
+            if let wf = selectedWorkflow {
+                DispatchWorkflowSheet(
+                    owner: owner,
+                    name: name,
+                    workflow: wf,
+                    branches: availableBranches.isEmpty ? ["main"] : availableBranches,
+                    inputs: dispatchConfig.inputs
+                ) { dispatchedBranch in
+                    statusToast = "Workflow '\(wf.name)' triggered on \(dispatchedBranch)."
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        await loadRuns(bypassCache: true)
+                    }
+                }
+            }
         }
         .task {
+            async let wfTask = GitHubAPIClient.shared.fetchRepoWorkflows(owner: owner, name: name)
+            async let brTask = GitHubAPIClient.shared.fetchRepoBranches(owner: owner, name: name)
+            workflows = await wfTask
+            availableBranches = await brTask
+        }
+        .task(id: "\(selectedWorkflow?.id ?? -1)-\(eventFilter)-\(statusFilter)-\(branchFilter)") {
             await loadRuns(bypassCache: false)
+            if let wf = selectedWorkflow, !wf.path.isEmpty {
+                dispatchConfig = await GitHubAPIClient.shared.inspectWorkflowDispatchConfig(
+                    owner: owner,
+                    name: name,
+                    branch: branchFilter == "All" ? (availableBranches.first ?? "main") : branchFilter,
+                    workflowPath: wf.path
+                )
+            } else {
+                dispatchConfig = (false, [])
+            }
         }
     }
 
-    @ViewBuilder
-    private func workflowIcon(for run: RepositoryWorkflowRun) -> some View {
-        let conc = (run.conclusion ?? "").lowercased()
-        if run.status.lowercased() != "completed" {
-            OcticonView(name: "dot-fill", size: 18)
-                .foregroundStyle(PrimerPalette.fgAttention)
-        } else if conc == "success" {
-            OcticonView(name: "check-circle-fill", size: 18)
-                .foregroundStyle(PrimerPalette.fgOpen)
-        } else if ["failure", "timed_out", "action_required"].contains(conc) {
-            OcticonView(name: "x-circle-fill", size: 18)
-                .foregroundStyle(PrimerPalette.fgDanger)
-        } else {
-            OcticonView(name: "skip", size: 18)
-                .foregroundStyle(PrimerPalette.fgMuted)
+    private func actionsFilterPill(_ title: String, isActive: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 14, weight: isActive ? .semibold : .medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isActive ? PrimerPalette.fgAccent : PrimerPalette.fgMuted)
         }
+        .foregroundStyle(isActive ? PrimerPalette.fgAccent : PrimerPalette.fgDefault)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(
+            isActive ? .regular.tint(PrimerPalette.bgAccentMuted).interactive() : .regular.interactive(),
+            in: .capsule
+        )
+    }
+
+    private func workflowRunRow(_ run: RepositoryWorkflowRun) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            WorkflowRunStatusBadge(status: run.status, conclusion: run.conclusion)
+                .padding(.top, 3)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(verbatim: "\(run.name) #\(run.runNumber)")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(RelativeTimeFormatter.compactString(from: run.createdAt))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                }
+
+                Text(run.displayTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+
+                HStack(spacing: 8) {
+                    BranchRefPill(refText: run.headBranch)
+
+                    Text("\(run.event.replacingOccurrences(of: "_", with: " ")) by \(run.actorLogin)")
+                        .font(.system(size: 13))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    if let dur = run.durationSeconds {
+                        Text(RelativeTimeFormatter.durationString(seconds: dur))
+                            .font(ZitTypography.mono(12))
+                            .foregroundStyle(PrimerPalette.fgSubtle)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(.rect)
     }
 
     private func loadRuns(bypassCache: Bool) async {
         isLoading = true
         do {
-            runs = try await GitHubAPIClient.shared.fetchRepoWorkflowRuns(owner: owner, name: name, bypassCache: bypassCache)
+            runs = try await GitHubAPIClient.shared.fetchRepoWorkflowRuns(
+                owner: owner,
+                name: name,
+                workflowID: selectedWorkflow?.id,
+                branch: branchFilter == "All" ? nil : branchFilter,
+                event: eventFilter == "All" ? nil : eventFilter,
+                status: statusFilter == "All" ? nil : statusFilter,
+                bypassCache: bypassCache
+            )
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+struct WorkflowRunStatusBadge: View {
+    let status: String
+    let conclusion: String?
+    var size: CGFloat = 20
+
+    var body: some View {
+        let st = status.lowercased()
+        let conc = (conclusion ?? "").lowercased()
+
+        if st != "completed" {
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgAttention.opacity(0.22))
+                    .frame(width: size, height: size)
+                Circle()
+                    .fill(PrimerPalette.fgAttention)
+                    .frame(width: size * 0.5, height: size * 0.5)
+            }
+        } else if conc == "success" {
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgOpen)
+                    .frame(width: size, height: size)
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.48, weight: .black))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        } else if ["failure", "timed_out", "action_required", "startup_failure"].contains(conc) {
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgDanger)
+                    .frame(width: size, height: size)
+                Image(systemName: "xmark")
+                    .font(.system(size: size * 0.48, weight: .black))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        } else {
+            ZStack {
+                Circle()
+                    .fill(PrimerPalette.fgMuted)
+                    .frame(width: size, height: size)
+                Image(systemName: "slash.circle")
+                    .font(.system(size: size * 0.55, weight: .bold))
+                    .foregroundStyle(PrimerPalette.canvasPrimary)
+            }
+        }
+    }
+}
+
+struct WorkflowPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let workflows: [RepositoryWorkflowDefinition]
+    @Binding var selectedWorkflow: RepositoryWorkflowDefinition?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button {
+                    HapticFeedback.selection()
+                    selectedWorkflow = nil
+                    dismiss()
+                } label: {
+                    HStack(spacing: 12) {
+                        OcticonView(name: "workflow", size: 17)
+                            .foregroundStyle(PrimerPalette.fgAccent)
+                        Text("All workflows")
+                            .font(.system(size: 16.5, weight: selectedWorkflow == nil ? .semibold : .regular))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        Spacer()
+                        if selectedWorkflow == nil {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                        }
+                    }
+                }
+                .listRowBackground(PrimerPalette.canvasElevated)
+
+                if !workflows.isEmpty {
+                    Section("Workflows (\(workflows.count))") {
+                        ForEach(workflows) { wf in
+                            let isChosen = selectedWorkflow?.id == wf.id
+                            Button {
+                                HapticFeedback.selection()
+                                selectedWorkflow = wf
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    OcticonView(name: "play", size: 16)
+                                        .foregroundStyle(wf.state == "active" ? PrimerPalette.fgOpen : PrimerPalette.fgMuted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(wf.name)
+                                            .font(.system(size: 16, weight: isChosen ? .semibold : .medium))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                        Text((wf.path as NSString).lastPathComponent)
+                                            .font(ZitTypography.mono(12))
+                                            .foregroundStyle(PrimerPalette.fgMuted)
+                                    }
+                                    Spacer()
+                                    if wf.state != "active" {
+                                        Text("Disabled")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(PrimerPalette.fgAttention)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(PrimerPalette.bgAttentionMuted, in: .capsule)
+                                    }
+                                    if isChosen {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(PrimerPalette.fgAccent)
+                                    }
+                                }
+                            }
+                            .listRowBackground(PrimerPalette.canvasElevated)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("Workflows")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct DispatchWorkflowSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let owner: String
+    let name: String
+    let workflow: RepositoryWorkflowDefinition
+    let branches: [String]
+    let inputs: [WorkflowDispatchInputSpec]
+    let onDispatched: (String) -> Void
+
+    @State private var selectedBranch: String = "main"
+    @State private var stringValues: [String: String] = [:]
+    @State private var boolValues: [String: Bool] = [:]
+    @State private var isDispatching: Bool = false
+    @State private var errorMessage: String?
+    @State private var didSeedDefaults: Bool = false
+
+    private var missingRequiredInput: Bool {
+        for spec in inputs where spec.required && spec.kind != .boolean {
+            let v = (stringValues[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty { return true }
+        }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Use workflow from") {
+                    Picker("Branch", selection: $selectedBranch) {
+                        ForEach(branches, id: \.self) { b in
+                            Text(b).tag(b)
+                        }
+                    }
+                }
+
+                if !inputs.isEmpty {
+                    Section("Workflow inputs") {
+                        ForEach(inputs) { spec in
+                            VStack(alignment: .leading, spacing: 6) {
+                                switch spec.kind {
+                                case .boolean:
+                                    Toggle(
+                                        spec.id,
+                                        isOn: Binding(
+                                            get: { boolValues[spec.id] ?? false },
+                                            set: { boolValues[spec.id] = $0 }
+                                        )
+                                    )
+                                case .choice:
+                                    Picker(
+                                        spec.id,
+                                        selection: Binding(
+                                            get: { stringValues[spec.id] ?? (spec.options.first ?? "") },
+                                            set: { stringValues[spec.id] = $0 }
+                                        )
+                                    ) {
+                                        ForEach(spec.options, id: \.self) { opt in
+                                            Text(opt).tag(opt)
+                                        }
+                                    }
+                                case .string, .number:
+                                    HStack {
+                                        Text(spec.id)
+                                            .font(.subheadline.weight(.medium))
+                                        if spec.required {
+                                            Text("*")
+                                                .foregroundStyle(PrimerPalette.fgDanger)
+                                        }
+                                    }
+                                    TextField(
+                                        spec.defaultValue.isEmpty ? "Enter value" : spec.defaultValue,
+                                        text: Binding(
+                                            get: { stringValues[spec.id] ?? "" },
+                                            set: { stringValues[spec.id] = $0 }
+                                        )
+                                    )
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                }
+
+                                if !spec.description.isEmpty {
+                                    Text(spec.description)
+                                        .font(.caption)
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                }
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(PrimerPalette.fgDanger)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("Run \(workflow.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await runNow() }
+                    } label: {
+                        if isDispatching {
+                            ProgressView()
+                        } else {
+                            Text("Run")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(isDispatching || missingRequiredInput)
+                }
+            }
+            .onAppear {
+                guard !didSeedDefaults else { return }
+                didSeedDefaults = true
+                if let first = branches.first {
+                    selectedBranch = first
+                }
+                for spec in inputs {
+                    switch spec.kind {
+                    case .boolean:
+                        boolValues[spec.id] = (spec.defaultValue.lowercased() == "true")
+                    case .choice:
+                        stringValues[spec.id] = spec.defaultValue.isEmpty ? (spec.options.first ?? "") : spec.defaultValue
+                    case .string, .number:
+                        stringValues[spec.id] = spec.defaultValue
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func runNow() async {
+        isDispatching = true
+        errorMessage = nil
+        var payloadInputs: [String: String] = [:]
+        for spec in inputs {
+            switch spec.kind {
+            case .boolean:
+                payloadInputs[spec.id] = (boolValues[spec.id] ?? false) ? "true" : "false"
+            case .choice, .string, .number:
+                if let v = stringValues[spec.id], !v.isEmpty {
+                    payloadInputs[spec.id] = v
+                }
+            }
+        }
+
+        do {
+            try await GitHubAPIClient.shared.dispatchWorkflow(
+                owner: owner,
+                name: name,
+                workflowID: workflow.id,
+                ref: selectedBranch,
+                inputs: payloadInputs
+            )
+            HapticFeedback.success()
+            onDispatched(selectedBranch)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+            HapticFeedback.error()
+        }
+        isDispatching = false
+    }
+}
+
+// MARK: - `ActionWorkflowRunView` (`WorkflowRunDetailView`)
+
+struct WorkflowRunDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    let owner: String
+    let name: String
+    @State var run: RepositoryWorkflowRun
+    @Binding var navigationPath: NavigationPath
+
+    @State private var jobs: [WorkflowJobItem] = []
+    @State private var isLoadingJobs: Bool = true
+    @State private var isMutatingRun: Bool = false
+    @State private var bannerMessage: String?
+
+    private var statusBadgePill: (label: String, bg: Color) {
+        let st = run.status.lowercased()
+        let conc = (run.conclusion ?? "").lowercased()
+        if st != "completed" {
+            return ("In progress", Color(red: 0.72, green: 0.50, blue: 0.08))
+        } else if conc == "success" {
+            return ("Succeeded", Color(red: 0.137, green: 0.525, blue: 0.212))
+        } else if ["failure", "timed_out", "action_required"].contains(conc) {
+            return ("Failed", Color(red: 0.855, green: 0.212, blue: 0.200))
+        } else if conc == "cancelled" {
+            return ("Cancelled", Color(red: 0.431, green: 0.463, blue: 0.506))
+        } else {
+            return (conc.isEmpty ? st.capitalized : conc.capitalized, Color(red: 0.431, green: 0.463, blue: 0.506))
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                // Header Block
+                VStack(alignment: .leading, spacing: 12) {
+                    Button {
+                        navigationPath.append(ZitRoute.repositoryDetail(owner: owner, name: name))
+                    } label: {
+                        Text("\(owner) / \(name)")
+                            .font(.system(size: 15))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(run.displayTitle)
+                        .font(ZitTypography.title(22))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+
+                    Text("\(run.name) #\(run.runNumber)")
+                        .font(.system(size: 15))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            WorkflowRunStatusBadge(status: run.status, conclusion: run.conclusion, size: 15)
+                            Text(statusBadgePill.label)
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(statusBadgePill.bg, in: .capsule)
+
+                        BranchRefPill(refText: run.headBranch)
+                    }
+                }
+                .padding(16)
+
+                if let bannerMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(PrimerPalette.fgAccent)
+                        Text(bannerMessage)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(PrimerPalette.bgAccentMuted)
+                }
+
+                Divider().background(PrimerPalette.hairline)
+
+                // Run Summary Metadata Card
+                VStack(spacing: 0) {
+                    metadataRow(
+                        octicon: "zap",
+                        title: "Triggered via",
+                        value: "\(run.event.replacingOccurrences(of: "_", with: " ")) by @\(run.actorLogin)"
+                    )
+
+                    Divider().background(PrimerPalette.hairline).padding(.leading, 46)
+
+                    Button {
+                        let full = run.fullHeadSHA ?? ""
+                        navigationPath.append(
+                            ZitRoute.repoCommitDetail(
+                                owner: owner,
+                                name: name,
+                                sha: full.isEmpty ? run.headSHA : full
+                            )
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            OcticonView(name: "git-commit", size: 16)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .frame(width: 20)
+                            Text("Commit")
+                                .font(.system(size: 15.5))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                            Spacer()
+                            Text(run.headSHA)
+                                .font(ZitTypography.mono(14, weight: .medium))
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PrimerPalette.fgSubtle)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+
+                    if let dur = run.durationSeconds {
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
+                        metadataRow(
+                            octicon: "clock",
+                            title: "Total duration",
+                            value: RelativeTimeFormatter.durationString(seconds: dur)
+                        )
+                    }
+
+                    if run.runAttempt > 1 {
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
+                        metadataRow(
+                            octicon: "sync",
+                            title: "Attempt",
+                            value: "#\(run.runAttempt)"
+                        )
+                    }
+
+                    if let wfPath = run.workflowPath, !wfPath.isEmpty {
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
+                        Button {
+                            navigationPath.append(
+                                ZitRoute.repoCodeFile(owner: owner, name: name, branch: run.headBranch, path: wfPath)
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                OcticonView(name: "file-code", size: 16)
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                    .frame(width: 20)
+                                Text("Workflow file")
+                                    .font(.system(size: 15.5))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer()
+                                Text((wfPath as NSString).lastPathComponent)
+                                    .font(ZitTypography.mono(13.5))
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Rectangle()
+                    .fill(Color.black.opacity(0.35))
+                    .frame(height: 10)
+                    .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
+                    .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
+
+                // Jobs Section (`ActionJobsListView`)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Jobs")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        if !jobs.isEmpty {
+                            Text("(\(jobs.count))")
+                                .font(.subheadline)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+
+                    Divider().background(PrimerPalette.hairline)
+
+                    if isLoadingJobs && jobs.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .padding(.vertical, 32)
+                            Spacer()
+                        }
+                    } else if jobs.isEmpty {
+                        Text("No jobs reported for this workflow run.")
+                            .font(.subheadline)
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .padding(16)
+                    } else {
+                        ForEach(Array(jobs.enumerated()), id: \.element.id) { idx, job in
+                            Button {
+                                HapticFeedback.tap()
+                                navigationPath.append(
+                                    ZitRoute.workflowJobLogs(
+                                        owner: owner,
+                                        name: name,
+                                        runTitle: "\(run.name) #\(run.runNumber)",
+                                        job: job
+                                    )
+                                )
+                            } label: {
+                                jobRow(job)
+                            }
+                            .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+
+                            if idx + 1 < jobs.count {
+                                Divider().background(PrimerPalette.hairline).padding(.leading, 50)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 100)
+        }
+        .background(PrimerPalette.canvasPrimary)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
+            }
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text("\(run.name) #\(run.runNumber)")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
+                        .lineLimit(1)
+                    Text("\(owner)/\(name)")
+                        .font(.caption)
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if run.status.lowercased() != "completed" {
+                        Button(role: .destructive) {
+                            Task { await cancelRun() }
+                        } label: {
+                            Label("Cancel workflow", systemImage: "stop.circle")
+                        }
+                    } else {
+                        Button {
+                            Task { await rerunJobs(failedOnly: false) }
+                        } label: {
+                            Label("Re-run all jobs", systemImage: "arrow.clockwise")
+                        }
+
+                        if ["failure", "timed_out", "cancelled"].contains((run.conclusion ?? "").lowercased()) {
+                            Button {
+                                Task { await rerunJobs(failedOnly: true) }
+                            } label: {
+                                Label("Re-run failed jobs", systemImage: "exclamationmark.arrow.circlepath")
+                            }
+                        }
+                    }
+
+                    if let wfPath = run.workflowPath, !wfPath.isEmpty {
+                        Button {
+                            navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: run.headBranch, path: wfPath))
+                        } label: {
+                            Label("View workflow file", systemImage: "doc.text")
+                        }
+                    }
+
+                    if let url = run.htmlURL {
+                        Divider()
+                        ShareLink(item: url) {
+                            Label("Share Workflow Run", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } label: {
+                    if isMutatingRun {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+                .accessibilityLabel("Workflow Run Actions")
+            }
+        }
+        .refreshable {
+            await loadJobs()
+        }
+        .task(id: run.id) {
+            await loadJobs()
+        }
+    }
+
+    private func metadataRow(octicon: String, title: String, value: String) -> some View {
+        HStack(spacing: 12) {
+            OcticonView(name: octicon, size: 16)
+                .foregroundStyle(PrimerPalette.fgMuted)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 15.5))
+                .foregroundStyle(PrimerPalette.fgDefault)
+            Spacer()
+            Text(value)
+                .font(.system(size: 14.5))
+                .foregroundStyle(PrimerPalette.fgMuted)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    private func jobRow(_ job: WorkflowJobItem) -> some View {
+        let failedStep = job.steps.first { ["failure", "timed_out"].contains(($0.conclusion ?? "").lowercased()) }
+        let completedSteps = job.steps.filter { $0.status.lowercased() == "completed" }.count
+
+        return HStack(spacing: 14) {
+            WorkflowRunStatusBadge(status: job.status, conclusion: job.conclusion, size: 20)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.name)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .multilineTextAlignment(.leading)
+
+                if let failedStep {
+                    Text("Failed at: \(failedStep.name)")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(PrimerPalette.fgDanger)
+                        .lineLimit(1)
+                } else if !job.steps.isEmpty {
+                    Text("\(completedSteps)/\(job.steps.count) steps completed")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                }
+            }
+
+            Spacer()
+
+            if let dur = job.durationSeconds {
+                Text(RelativeTimeFormatter.durationString(seconds: dur))
+                    .font(ZitTypography.mono(12.5))
+                    .foregroundStyle(PrimerPalette.fgMuted)
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PrimerPalette.fgSubtle)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(.rect)
+    }
+
+    private var numericRunID: Int {
+        run.databaseID ?? Int(run.id) ?? 0
+    }
+
+    private func loadJobs() async {
+        isLoadingJobs = true
+        jobs = (try? await GitHubAPIClient.shared.fetchWorkflowRunJobs(owner: owner, name: name, runID: numericRunID)) ?? []
+        isLoadingJobs = false
+    }
+
+    private func rerunJobs(failedOnly: Bool) async {
+        isMutatingRun = true
+        do {
+            try await GitHubAPIClient.shared.rerunWorkflowRun(
+                owner: owner,
+                name: name,
+                runID: numericRunID,
+                failedJobsOnly: failedOnly
+            )
+            HapticFeedback.success()
+            bannerMessage = failedOnly ? "Requested re-run of failed jobs." : "Requested re-run of all jobs."
+            await loadJobs()
+        } catch {
+            bannerMessage = error.localizedDescription
+            HapticFeedback.error()
+        }
+        isMutatingRun = false
+    }
+
+    private func cancelRun() async {
+        isMutatingRun = true
+        do {
+            try await GitHubAPIClient.shared.cancelWorkflowRun(owner: owner, name: name, runID: numericRunID)
+            HapticFeedback.commit()
+            bannerMessage = "Cancellation requested."
+            await loadJobs()
+        } catch {
+            bannerMessage = error.localizedDescription
+            HapticFeedback.error()
+        }
+        isMutatingRun = false
+    }
+}
+
+// MARK: - `ActionStepsListView` + `ActionJobLogsView` (`WorkflowJobStepsAndLogsView`)
+
+struct WorkflowJobStepsAndLogsView: View {
+    @Environment(\.dismiss) private var dismiss
+    let owner: String
+    let name: String
+    let runTitle: String
+    let job: WorkflowJobItem
+
+    enum Mode: String, CaseIterable {
+        case steps = "Steps"
+        case logs = "Logs"
+    }
+
+    @State private var selectedMode: Mode = .steps
+    @State private var rawLogs: String = ""
+    @State private var isLoadingLogs: Bool = false
+    @State private var logsError: String?
+    @State private var logSearchQuery: String = ""
+    @State private var showTimestamps: Bool = false
+
+    private var filteredLogLines: [(index: Int, line: String)] {
+        let allLines = rawLogs.components(separatedBy: "\n")
+        let q = logSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out: [(Int, String)] = []
+        out.reserveCapacity(min(allLines.count, 2500))
+        for (idx, rawLine) in allLines.prefix(3500).enumerated() {
+            let formatted = showTimestamps ? rawLine : Self.stripLeadingISOTimestamp(rawLine)
+            if q.isEmpty || formatted.lowercased().contains(q) {
+                out.append((idx + 1, formatted))
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if selectedMode == .steps {
+                stepsListContent
+            } else {
+                logsTerminalContent
+            }
+        }
+        .background(PrimerPalette.canvasPrimary)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NativeToolbarBackButton { dismiss() }
+            }
+            ToolbarItem(placement: .principal) {
+                Picker("View", selection: $selectedMode) {
+                    ForEach(Mode.allCases, id: \.self) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if selectedMode == .logs && !rawLogs.isEmpty {
+                    Menu {
+                        Button {
+                            showTimestamps.toggle()
+                        } label: {
+                            Label(showTimestamps ? "Hide timestamps" : "Show timestamps", systemImage: "clock")
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = rawLogs
+                            HapticFeedback.selection()
+                        } label: {
+                            Label("Copy full log", systemImage: "doc.on.doc")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+            }
+        }
+        .onChange(of: selectedMode) { _, newValue in
+            if newValue == .logs && rawLogs.isEmpty && !isLoadingLogs {
+                Task { await loadLogs() }
+            }
+        }
+    }
+
+    private var stepsListContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    WorkflowRunStatusBadge(status: job.status, conclusion: job.conclusion, size: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(job.name)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        Text(runTitle)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+                    Spacer()
+                    Button {
+                        selectedMode = .logs
+                    } label: {
+                        HStack(spacing: 5) {
+                            OcticonView(name: "terminal", size: 13)
+                            Text("View logs")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(PrimerPalette.fgAccent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(PrimerPalette.bgAccentMuted, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+
+                Divider().background(PrimerPalette.hairline)
+
+                if job.steps.isEmpty {
+                    ContentUnavailableView("No Steps Recorded", systemImage: "list.bullet.rectangle")
+                        .padding(.top, 50)
+                } else {
+                    ForEach(Array(job.steps.enumerated()), id: \.element.id) { idx, step in
+                        Button {
+                            HapticFeedback.selection()
+                            logSearchQuery = step.name
+                            selectedMode = .logs
+                        } label: {
+                            HStack(spacing: 12) {
+                                WorkflowRunStatusBadge(status: step.status, conclusion: step.conclusion, size: 18)
+
+                                Text("\(step.number).")
+                                    .font(ZitTypography.mono(13))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                                    .frame(width: 24, alignment: .trailing)
+
+                                Text(step.name)
+                                    .font(.system(size: 15.5, weight: .medium))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .multilineTextAlignment(.leading)
+
+                                Spacer()
+
+                                if let dur = step.durationSeconds {
+                                    Text(RelativeTimeFormatter.durationString(seconds: dur))
+                                        .font(ZitTypography.mono(12.5))
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                }
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx + 1 < job.steps.count {
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 52)
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 80)
+        }
+    }
+
+    private var logsTerminalContent: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(PrimerPalette.fgMuted)
+                TextField("Search job logs…", text: $logSearchQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !logSearchQuery.isEmpty {
+                    Button {
+                        logSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(PrimerPalette.canvasElevated, in: .capsule)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+
+            Divider().background(PrimerPalette.hairline)
+
+            if isLoadingLogs {
+                Spacer()
+                ProgressView("Downloading job logs…")
+                Spacer()
+            } else if let logsError, rawLogs.isEmpty {
+                Spacer()
+                ContentUnavailableView("Logs Unavailable", systemImage: "terminal", description: Text(logsError))
+                Spacer()
+            } else if filteredLogLines.isEmpty {
+                Spacer()
+                ContentUnavailableView("No Matching Log Lines", systemImage: "magnifyingglass")
+                Spacer()
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredLogLines, id: \.index) { entry in
+                            let lower = entry.line.lowercased()
+                            let isError = lower.contains("##[error]") || lower.contains("error:")
+                            let isWarn = lower.contains("##[warning]") || lower.contains("warning:")
+
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("\(entry.index)")
+                                    .font(ZitTypography.mono(11))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                                    .frame(width: 40, alignment: .trailing)
+
+                                Text(entry.line.replacingOccurrences(of: "##[error]", with: "✖ ").replacingOccurrences(of: "##[warning]", with: "⚠ "))
+                                    .font(ZitTypography.mono(12))
+                                    .foregroundStyle(
+                                        isError
+                                            ? PrimerPalette.fgDanger
+                                            : (isWarn ? PrimerPalette.fgAttention : PrimerPalette.fgDefault.opacity(0.92))
+                                    )
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 1.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(isError ? PrimerPalette.bgDangerMuted.opacity(0.45) : Color.clear)
+                        }
+                    }
+                    .padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    private func loadLogs() async {
+        isLoadingLogs = true
+        logsError = nil
+        do {
+            rawLogs = try await GitHubAPIClient.shared.fetchWorkflowJobLogs(owner: owner, name: name, jobID: job.id)
+        } catch {
+            logsError = error.localizedDescription
+        }
+        isLoadingLogs = false
+    }
+
+    private static func stripLeadingISOTimestamp(_ line: String) -> String {
+        // GitHub raw logs start with e.g. `2026-11-30T21:14:05.1234567Z `
+        if line.utf8.count > 29,
+           let spaceIdx = line.firstIndex(of: " "),
+           line.distance(from: line.startIndex, to: spaceIdx) <= 32,
+           line.hasPrefix("20") {
+            return String(line[line.index(after: spaceIdx)...])
+        }
+        return line
     }
 }
 

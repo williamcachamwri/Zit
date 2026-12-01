@@ -817,6 +817,9 @@ struct AchievementDetailModalPagerView: View {
         }
         .task(id: currentAchievement.slug) {
             await loadDetailIfNeeded(for: currentAchievement.slug)
+            for ach in achievements where ach.slug != currentAchievement.slug {
+                await loadDetailIfNeeded(for: ach.slug)
+            }
         }
     }
 
@@ -827,7 +830,12 @@ struct AchievementDetailModalPagerView: View {
         return VStack(spacing: 18) {
             Spacer(minLength: 4)
 
-            AchievementCircleAvatar(achievement: ach, size: 224, showTierPill: false)
+            AchievementCircleAvatar(
+                achievement: ach,
+                size: 224,
+                overrideImageURL: detail?.tierImageURLs.last,
+                showTierPill: false
+            )
 
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
@@ -952,6 +960,10 @@ struct AchievementDetailModalPagerView: View {
     }
 
     private static func parseHrefToRoute(_ href: String) -> ZitRoute? {
+        if let fullURL = URL(string: href.hasPrefix("http") ? href : "https://github.com\(href.hasPrefix("/") ? "" : "/")\(href)"),
+           let parsed = GitHubMarkdownView.parseGitHubURLToRoute(fullURL) {
+            return parsed
+        }
         let comps = href.split(separator: "/").map(String.init)
         if comps.count >= 4 && comps[2] == "pull", let num = Int(comps[3]) {
             return .pullRequestDetail(owner: comps[0], repo: comps[1], number: num)

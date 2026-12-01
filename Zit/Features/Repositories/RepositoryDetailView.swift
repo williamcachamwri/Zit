@@ -20,11 +20,21 @@ struct RepositoryDetailView: View {
     @State private var showNewIssueComposer: Bool = false
     @State private var showAddToListSheet: Bool = false
     @State private var showBranchPicker: Bool = false
-    @State private var showForkConfirmation: Bool = false
+    @State private var showCreateForkSheet: Bool = false
+    @State private var showExistingForkDialog: Bool = false
+    @State private var viewerOwnedRepoNamesLowercased: Set<String> = []
     @State private var statusBanner: String?
 
     private var effectiveBranch: String {
         selectedBranch.isEmpty ? (repository?.defaultBranch ?? "main") : selectedBranch
+    }
+
+    private func computeForkState(for repo: GitHubRepository) -> RepoForkAvailability {
+        repo.forkAvailability(
+            viewerLogin: sessionStore.activeLogin,
+            viewerOrganizationsCount: sessionStore.currentUserProfile?.organizationsCount ?? 0,
+            viewerOwnedRepoNamesLowercased: viewerOwnedRepoNamesLowercased
+        )
     }
 
     var body: some View {
@@ -35,6 +45,22 @@ struct RepositoryDetailView: View {
                     .frame(maxWidth: .infinity)
             } else if let repo = repository {
                 VStack(alignment: .leading, spacing: 0) {
+                    if repo.isArchived {
+                        HStack(spacing: 10) {
+                            OcticonView(name: "archive", size: 15)
+                                .foregroundStyle(PrimerPalette.fgAttention)
+                            Text("This repository has been archived by the owner. It is now read-only.")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(PrimerPalette.fgAttention)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(PrimerPalette.bgAttentionMuted)
+                        .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
+                        .padding(.bottom, 12)
+                    }
+
                     headerSection(repo)
                         .padding(.bottom, 16)
 
@@ -78,14 +104,16 @@ struct RepositoryDetailView: View {
                 NativeToolbarBackButton { dismiss() }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    HapticFeedback.tap()
-                    showNewIssueComposer = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
+                if let repo = repository, repo.hasIssuesEnabled && !repo.isArchived {
+                    Button {
+                        HapticFeedback.tap()
+                        showNewIssueComposer = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .accessibilityLabel("New Issue in \(name)")
                 }
-                .accessibilityLabel("New Issue in \(name)")
 
                 Menu {
                     let full = "\(owner)/\(name)"
@@ -147,13 +175,35 @@ struct RepositoryDetailView: View {
                 Task { await reloadReadmeForActiveBranch(bypassCache: true) }
             }
         }
-        .confirmationDialog("Fork \(owner)/\(name)?", isPresented: $showForkConfirmation, titleVisibility: .visible) {
-            Button("Create Fork in @\(sessionStore.activeLogin)") {
-                Task { await performFork() }
+        .sheet(isPresented: $showCreateForkSheet) {
+            if let repo = repository {
+                CreateForkSheet(repository: repo) { forkedRepo in
+                    repository?.forkCount += 1
+                    repository?.viewerExistingForkFullName = forkedRepo.fullName
+                    viewerOwnedRepoNamesLowercased.insert(forkedRepo.name.lowercased())
+                    navigationPath.append(ZitRoute.repositoryDetail(owner: forkedRepo.ownerLogin, name: forkedRepo.name))
+                }
+            }
+        }
+        .confirmationDialog(
+            "You already have a fork or repository with this name",
+            isPresented: $showExistingForkDialog,
+            titleVisibility: .visible
+        ) {
+            if let repo = repository, case .existingFork(let existingFullName, let canForkOrg) = computeForkState(for: repo) {
+                let parts = existingFullName.split(separator: "/").map(String.init)
+                let fOwner = parts.first ?? sessionStore.activeLogin
+                let fName = parts.dropFirst().first ?? repo.name
+                Button("View \(existingFullName)") {
+                    navigationPath.append(ZitRoute.repositoryDetail(owner: fOwner, name: fName))
+                }
+                if canForkOrg && !repo.isArchived {
+                    Button("Fork to another owner…") {
+                        showCreateForkSheet = true
+                    }
+                }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Creates a real fork under your authenticated GitHub account.")
         }
         .task(id: "\(owner)/\(name)") {
             await loadRepository(bypassCache: false)
@@ -301,19 +351,38 @@ struct RepositoryDetailView: View {
             }
             .buttonStyle(TactilePressStyle())
 
-            // 3. Fork button
+            // 3. Fork button (`RepoForkAvailability` — disabled & dimmed on own repo with 0 orgs like `williamcachamwri/Qipao` matching `photo_4_2026-12-01_01-37-59.jpg`!)
+            let forkState = computeForkState(for: repo)
             Button {
                 HapticFeedback.tap()
-                showForkConfirmation = true
+                switch forkState {
+                case .canCreateFork:
+                    showCreateForkSheet = true
+                case .existingFork:
+                    showExistingForkDialog = true
+                default:
+                    break
+                }
             } label: {
                 OcticonView(name: "repo-forked", size: 17)
-                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .foregroundStyle(
+                        forkState.isButtonEnabled
+                            ? (forkState != .canCreateFork ? PrimerPalette.fgAccent : PrimerPalette.fgDefault)
+                            : PrimerPalette.fgSubtle.opacity(0.45)
+                    )
                     .frame(width: 52, height: 46)
-                    .background(PrimerPalette.canvasCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.8))
+                    .background(
+                        forkState.isButtonEnabled ? PrimerPalette.canvasCard : PrimerPalette.canvasCard.opacity(0.60),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(PrimerPalette.hairline.opacity(forkState.isButtonEnabled ? 1.0 : 0.55), lineWidth: 0.8)
+                    )
             }
             .buttonStyle(TactilePressStyle())
-            .accessibilityLabel("Fork Repository")
+            .disabled(!forkState.isButtonEnabled)
+            .accessibilityLabel(forkState.isButtonEnabled ? "Fork Repository" : "Fork Disabled")
 
             // 4. Watch / Notification Bell menu
             Menu {
@@ -348,16 +417,18 @@ struct RepositoryDetailView: View {
 
     private func primaryMenuRows(_ repo: GitHubRepository) -> some View {
         VStack(spacing: 0) {
-            repoRowButton(
-                title: "Issues",
-                octicon: "issue-opened",
-                bg: Color(red: 0.176, green: 0.643, blue: 0.306),
-                trailing: "\(repo.openIssuesCount)"
-            ) {
-                navigationPath.append(ZitRoute.issues(login: sessionStore.activeLogin, repoScope: repo.fullName))
-            }
+            if repo.hasIssuesEnabled || repo.openIssuesCount > 0 {
+                repoRowButton(
+                    title: "Issues",
+                    octicon: "issue-opened",
+                    bg: Color(red: 0.176, green: 0.643, blue: 0.306),
+                    trailing: "\(repo.openIssuesCount)"
+                ) {
+                    navigationPath.append(ZitRoute.issues(login: sessionStore.activeLogin, repoScope: repo.fullName))
+                }
 
-            Divider().background(PrimerPalette.hairline).padding(.leading, 64)
+                Divider().background(PrimerPalette.hairline).padding(.leading, 64)
+            }
 
             repoRowButton(
                 title: "Pull Requests",
@@ -417,7 +488,7 @@ struct RepositoryDetailView: View {
                                 .lineLimit(1)
 
                             HStack(spacing: 4) {
-                                Text(RelativeTimeFormatter.compactString(from: latest.publishedAt) + " ago")
+                                Text(RelativeTimeFormatter.spelledOutAgoString(from: latest.publishedAt))
                                     .foregroundStyle(PrimerPalette.fgMuted)
                                 Text("·")
                                     .foregroundStyle(PrimerPalette.fgMuted)
@@ -575,11 +646,13 @@ struct RepositoryDetailView: View {
 
                 Spacer()
 
-                Button("Edit") {
-                    navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: effectiveBranch, path: activeReadmeFilename))
+                if repo.viewerCanPush && !repo.isArchived {
+                    Button("Edit") {
+                        navigationPath.append(ZitRoute.repoCodeFile(owner: owner, name: name, branch: effectiveBranch, path: activeReadmeFilename))
+                    }
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(PrimerPalette.fgAccent)
                 }
-                .font(.system(size: 15.5, weight: .medium))
-                .foregroundStyle(PrimerPalette.fgAccent)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -660,7 +733,18 @@ struct RepositoryDetailView: View {
     private func loadRepository(bypassCache: Bool) async {
         isLoading = true
         do {
-            let repo = try await GitHubAPIClient.shared.fetchRepository(owner: owner, name: name, bypassCache: bypassCache)
+            async let repoTask = GitHubAPIClient.shared.fetchRepository(owner: owner, name: name, bypassCache: bypassCache)
+            let activeLogin = sessionStore.activeLogin
+            if !activeLogin.isEmpty && viewerOwnedRepoNamesLowercased.isEmpty {
+                if let myRepos = try? await GitHubAPIClient.shared.fetchUserRepositories(login: activeLogin, bypassCache: false) {
+                    viewerOwnedRepoNamesLowercased = Set(
+                        myRepos
+                            .filter { $0.ownerLogin.caseInsensitiveCompare(activeLogin) == .orderedSame }
+                            .map { $0.name.lowercased() }
+                    )
+                }
+            }
+            let repo = try await repoTask
             self.repository = repo
             if selectedBranch.isEmpty {
                 selectedBranch = repo.defaultBranch
@@ -1057,7 +1141,172 @@ struct RepoCodeFileView: View {
                     self.loadErrorMessage = error.localizedDescription
                 }
             }
-            isLoading = false
+                isLoading = false
         }
+    }
+}
+
+// MARK: - 100% IPA `CreateForkSheet` (`CreateForkViewController` parity)
+
+struct CreateForkSheet: View {
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(\.dismiss) private var dismiss
+
+    let repository: GitHubRepository
+    let onCreated: (GitHubRepository) -> Void
+
+    @State private var selectedOwner: String = ""
+    @State private var customRepoName: String = ""
+    @State private var defaultBranchOnly: Bool = true
+    @State private var organizations: [GitHubOrganizationSummary] = []
+    @State private var isCreating: Bool = false
+    @State private var errorMessage: String?
+    @State private var didInitialize: Bool = false
+
+    private var candidateOwners: [String] {
+        var list: [String] = []
+        let viewer = sessionStore.activeLogin
+        if !viewer.isEmpty && repository.ownerLogin.caseInsensitiveCompare(viewer) != .orderedSame {
+            list.append(viewer)
+        }
+        for org in organizations {
+            if !list.contains(where: { $0.caseInsensitiveCompare(org.login) == .orderedSame }) {
+                list.append(org.login)
+            }
+        }
+        if list.isEmpty && !viewer.isEmpty {
+            list.append(viewer)
+        }
+        return list
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 10) {
+                        OcticonView(name: "repo-forked", size: 18)
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Forking \(repository.fullName)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                            Text("A fork is a copy of a repository that lets you freely experiment with changes.")
+                                .font(.caption)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("Destination") {
+                    if candidateOwners.count > 1 {
+                        Picker("Owner", selection: $selectedOwner) {
+                            ForEach(candidateOwners, id: \.self) { candidate in
+                                Text(candidate).tag(candidate)
+                            }
+                        }
+                    } else {
+                        HStack {
+                            Text("Owner")
+                            Spacer()
+                            Text(selectedOwner.isEmpty ? sessionStore.activeLogin : selectedOwner)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                    }
+
+                    HStack {
+                        Text("Repository name")
+                        Spacer()
+                        TextField(repository.name, text: $customRepoName)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                Section {
+                    Toggle("Copy the \(repository.defaultBranch) branch only", isOn: $defaultBranchOnly)
+                } footer: {
+                    Text("Contribute back to \(repository.fullName) without copying historical release branches.")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(PrimerPalette.fgDanger)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(PrimerPalette.canvasPrimary)
+            .navigationTitle("New Fork")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await createFork() }
+                    } label: {
+                        if isCreating {
+                            ProgressView()
+                        } else {
+                            Text("Create")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(isCreating || customRepoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                guard !didInitialize else { return }
+                didInitialize = true
+                customRepoName = repository.name
+                selectedOwner = sessionStore.activeLogin
+            }
+            .task {
+                if !sessionStore.activeLogin.isEmpty {
+                    organizations = (try? await GitHubAPIClient.shared.fetchUserOrganizations(login: sessionStore.activeLogin)) ?? []
+                    if repository.ownerLogin.caseInsensitiveCompare(sessionStore.activeLogin) == .orderedSame,
+                       let firstOrg = organizations.first {
+                        selectedOwner = firstOrg.login
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func createFork() async {
+        isCreating = true
+        errorMessage = nil
+        let targetOrg: String? = (selectedOwner.caseInsensitiveCompare(sessionStore.activeLogin) == .orderedSame || selectedOwner.isEmpty)
+            ? nil
+            : selectedOwner
+        let trimmedName = customRepoName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let created = try await GitHubAPIClient.shared.forkRepository(
+                owner: repository.ownerLogin,
+                name: repository.name,
+                organization: targetOrg,
+                customName: trimmedName == repository.name ? nil : trimmedName,
+                defaultBranchOnly: defaultBranchOnly
+            )
+            HapticFeedback.success()
+            onCreated(created)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+            HapticFeedback.error()
+        }
+        isCreating = false
     }
 }

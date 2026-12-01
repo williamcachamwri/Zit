@@ -105,6 +105,22 @@ struct RootTabContainerView: View {
         switch host {
         case "home":
             homePath = NavigationPath()
+        case "inbox":
+            selectedTab = .inbox
+            inboxPath = NavigationPath()
+        case "explore":
+            selectedTab = .explore
+            explorePath = NavigationPath()
+        case "repo":
+            if comps.count >= 2 {
+                homePath = NavigationPath()
+                homePath.append(ZitRoute.repositoryDetail(owner: comps[0], name: comps[1]))
+            }
+        case "actions":
+            if comps.count >= 2 {
+                homePath = NavigationPath()
+                homePath.append(ZitRoute.repoActions(owner: comps[0], name: comps[1]))
+            }
         case "profile":
             let target = comps.first ?? sessionStore.activeLogin
             guard !target.isEmpty else { return }
@@ -192,21 +208,36 @@ struct RootTabContainerView: View {
 extension View {
     func zitRouteDestinations(path: Binding<NavigationPath>) -> some View {
         self.navigationDestination(for: ZitRoute.self) { route in
-            switch route {
+            Group {
+                switch route {
             case .profile(let login):
                 UserProfileView(login: login, navigationPath: path)
-            case .pullRequests(let login, let preset, let repoScope):
-                PullRequestsListView(login: login, filterPreset: preset, repoScope: repoScope, navigationPath: path)
+            case .pullRequests(let login, let preset, let repoScope, let customQuery, let customTitle):
+                PullRequestsListView(
+                    login: login,
+                    filterPreset: preset,
+                    repoScope: repoScope,
+                    customQuery: customQuery,
+                    customTitle: customTitle,
+                    navigationPath: path
+                )
             case .pullRequestDetail(let owner, let repo, let number):
                 PullRequestDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
-            case .issues(let login, let preset, let repoScope):
-                IssuesListView(login: login, filterPreset: preset, repoScope: repoScope, navigationPath: path)
+            case .issues(let login, let preset, let repoScope, let customQuery, let customTitle):
+                IssuesListView(
+                    login: login,
+                    filterPreset: preset,
+                    repoScope: repoScope,
+                    customQuery: customQuery,
+                    customTitle: customTitle,
+                    navigationPath: path
+                )
             case .issueDetail(let owner, let repo, let number):
                 IssueDetailView(owner: owner, repo: repo, number: number, navigationPath: path)
             case .discussions(let login, let repoScope):
                 DiscussionsListView(login: login, repoScope: repoScope, navigationPath: path)
             case .discussionDetail(let discussion):
-                DiscussionDetailView(discussion: discussion)
+                DiscussionDetailView(discussion: discussion, navigationPath: path)
             case .repositories(let login, let title):
                 RepositoriesListView(login: login, screenTitle: title, navigationPath: path)
             case .repositoryDetail(let owner, let name):
@@ -222,7 +253,11 @@ extension View {
             case .repoReleases(let owner, let name):
                 RepoReleasesView(owner: owner, name: name, navigationPath: path)
             case .repoActions(let owner, let name):
-                RepoActionsListView(owner: owner, name: name)
+                RepoActionsListView(owner: owner, name: name, navigationPath: path)
+            case .workflowRunDetail(let owner, let name, let run):
+                WorkflowRunDetailView(owner: owner, name: name, run: run, navigationPath: path)
+            case .workflowJobLogs(let owner, let name, let runTitle, let job):
+                WorkflowJobStepsAndLogsView(owner: owner, name: name, runTitle: runTitle, job: job)
             case .repoUsers(let owner, let name, let kind):
                 RepoUsersListView(owner: owner, name: name, kind: kind, navigationPath: path)
             case .starred(let login):
@@ -237,9 +272,11 @@ extension View {
                 TrendingRepositoriesView(navigationPath: path)
             case .awesomeLists:
                 AwesomeListsView(navigationPath: path)
-            case .settings:
-                SettingsAndSecurityView()
+                case .settings:
+                    SettingsAndSecurityView()
+                }
             }
+            .toolbar(.hidden, for: .tabBar)
         }
     }
 }

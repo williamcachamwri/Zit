@@ -1,9 +1,19 @@
 import SwiftUI
+import UIKit
 
-/// Exact match to Screenshots #9, #10, #11 (`Pull Request Detail`: header, `Open` pill + monospace branch pills,
-/// `Contributor` badge, collapsible GFM Markdown with `↓ Read more` glass pill, `Changes` `+X -Y` opening UIKit Diff Viewer,
-/// `Status` Reviews + expandable `Checks` + `Ready to merge` MergeBox, full Conversation Timeline with strikethrough title
-/// renames & force-push branch pills, and floating `[ 💬 Comment ]` + `[ ⓘ ]` Liquid Glass cluster).
+/// Active presentation descriptor for `NativeCommentComposerSheet` (New Comment, Quote Reply, or Edit Comment).
+struct ActiveCommentComposerRequest: Identifiable {
+    let id = UUID()
+    let mode: NativeCommentComposerSheet.ComposerMode
+    let initialMarkdown: String
+    let editingTimelineItemID: String?
+}
+
+/// 100% IPA-identical Pull Request Detail View:
+/// Header + state & copyable branch pills, GFM `bodyHTML` description with inline Issue/PR unfurls & reactions,
+/// `Linked issues` (`Closes #821`), `Changes` diff viewer, accurate `Checks` status & MergeBox,
+/// full interactive Conversation Timeline (accurate commit check states, tappable cross-reference cards,
+/// comment `•••` quote/edit/delete menu), and `NativeCommentComposerSheet` with full Markdown toolbar!
 struct PullRequestDetailView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(\.dismiss) private var dismiss
@@ -22,9 +32,21 @@ struct PullRequestDetailView: View {
     @State private var errorMessage: String?
 
     @State private var showDiffSheet: Bool = false
-    @State private var showCommentSheet: Bool = false
+    @State private var composerRequest: ActiveCommentComposerRequest?
     @State private var showInfoSheet: Bool = false
     @State private var isMerging: Bool = false
+
+    private var effectiveChecksRollupState: ChecksStatusRowPill.State? {
+        if let explicit = pr?.checksState {
+            return explicit
+        }
+        guard !checks.isEmpty else { return nil }
+        let anyFailed = checks.contains { ["failure", "cancelled", "timed_out", "action_required"].contains(($0.conclusion ?? "").lowercased()) }
+        if anyFailed { return .failing }
+        let anyPending = checks.contains { $0.status.lowercased() != "completed" }
+        if anyPending { return .pending }
+        return .passing
+    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -40,6 +62,11 @@ struct PullRequestDetailView: View {
                         Divider().background(PrimerPalette.hairline)
 
                         descriptionCard(pr)
+
+                        if !pr.closingIssues.isEmpty {
+                            thickSectionDivider
+                            linkedIssuesSection(pr.closingIssues)
+                        }
 
                         thickSectionDivider
 
@@ -64,13 +91,21 @@ struct PullRequestDetailView: View {
                 await loadDetail(bypassCache: true)
             }
 
-            if pr != nil {
+            if let pr {
                 FloatingDetailActionsCluster(
-                    onComment: { showCommentSheet = true },
+                    onComment: {
+                        composerRequest = ActiveCommentComposerRequest(
+                            mode: .newIssueOrPRComment(isPullRequest: true),
+                            initialMarkdown: "",
+                            editingTimelineItemID: nil
+                        )
+                    },
                     onInfo: { showInfoSheet = true }
                 )
                 .padding(.trailing, 16)
                 .padding(.bottom, 16)
+                .accessibilityElement(children: .contain)
+                .id("pr-actions-\(pr.number)")
             }
         }
         .navigationBarBackButtonHidden(true)
@@ -91,21 +126,56 @@ struct PullRequestDetailView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if let url = URL(string: "https://github.com/\(owner)/\(repo)/pull/\(number)") {
-                    ShareLink(item: url) {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
+                Menu {
+                    Button {
+                        composerRequest = ActiveCommentComposerRequest(
+                            mode: .newIssueOrPRComment(isPullRequest: true),
+                            initialMarkdown: "",
+                            editingTimelineItemID: nil
+                        )
+                    } label: {
+                        Label("New Comment", systemImage: "bubble.left")
                     }
+
+                    Button {
+                        UIPasteboard.general.string = "https://github.com/\(owner)/\(repo)/pull/\(number)"
+                        HapticFeedback.selection()
+                    } label: {
+                        Label("Copy Link", systemImage: "link")
+                    }
+
+                    if let url = URL(string: "https://github.com/\(owner)/\(repo)/pull/\(number)") {
+                        ShareLink(item: url) {
+                            Label("Share Pull Request", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
                 }
+                .accessibilityLabel("Pull Request Options")
             }
         }
         .sheet(isPresented: $showDiffSheet) {
             PullRequestDiffBrowserSheet(owner: owner, repo: repo, number: number, files: diffFiles)
         }
-        .sheet(isPresented: $showCommentSheet) {
-            CommentComposerSheet(owner: owner, repo: repo, number: number) { newItem in
-                timeline.append(newItem)
-            }
+        .sheet(item: $composerRequest) { req in
+            NativeCommentComposerSheet(
+                owner: owner,
+                repo: repo,
+                number: number,
+                contextTitle: pr?.title,
+                mode: req.mode,
+                initialMarkdown: req.initialMarkdown,
+                onPostedTimelineItem: { newItem in
+                    timeline.append(newItem)
+                },
+                onUpdatedMarkdown: { updatedBody in
+                    if let targetID = req.editingTimelineItemID {
+                        updateCommentInTimeline(id: targetID, newMarkdown: updatedBody)
+                    }
+                }
+            )
         }
         .sheet(isPresented: $showInfoSheet) {
             if let pr {
@@ -113,11 +183,17 @@ struct PullRequestDetailView: View {
                     title: "Pull Request #\(pr.number)",
                     labels: pr.labels,
                     author: pr.authorLogin,
-                    createdAt: pr.createdAt
+                    createdAt: pr.createdAt,
+                    linkedTargetsTitle: "Linked Issues",
+                    linkedTargets: pr.closingIssues,
+                    onSelectTarget: { target in
+                        showInfoSheet = false
+                        openCrossReferenceTarget(target)
+                    }
                 )
             }
         }
-        .task {
+        .task(id: "\(owner)/\(repo)#\(number)") {
             await loadDetail(bypassCache: false)
         }
     }
@@ -166,50 +242,170 @@ struct PullRequestDetailView: View {
                     Image(systemName: "arrow.left")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgMuted)
-                    BranchRefPill(refText: pr.headRefName)
+                    Button {
+                        UIPasteboard.general.string = pr.headRefName
+                        HapticFeedback.selection()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(pr.headRefName)
+                                .font(ZitTypography.mono(13, weight: .medium))
+                                .lineLimit(1)
+                            OcticonView(name: "copy", size: 12)
+                        }
+                        .foregroundStyle(Color(red: 0.345, green: 0.651, blue: 1.0))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(red: 0.122, green: 0.435, blue: 0.922).opacity(0.16))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color(red: 0.122, green: 0.435, blue: 0.922).opacity(0.28), lineWidth: 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .padding(16)
     }
 
-    private func descriptionCard(_ pr: GitHubPullRequestSummary) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private func descriptionCard(_ prData: GitHubPullRequestSummary) -> some View {
+        let reactionsBinding = Binding<[ReactionSummary]>(
+            get: { self.pr?.reactions ?? prData.reactions },
+            set: { self.pr?.reactions = $0 }
+        )
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                AsyncImage(url: pr.authorAvatarURL) { phase in
-                    if case .success(let img) = phase {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Circle().fill(PrimerPalette.canvasCard)
+                Button {
+                    navigationPath.append(ZitRoute.profile(login: prData.authorLogin))
+                } label: {
+                    AsyncImage(url: prData.authorAvatarURL) { phase in
+                        if case .success(let img) = phase {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Circle().fill(PrimerPalette.canvasCard)
+                        }
                     }
+                    .frame(width: 38, height: 38)
+                    .clipShape(.circle)
                 }
-                .frame(width: 38, height: 38)
-                .clipShape(.circle)
+                .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
-                        Text(pr.authorLogin)
+                        Text(prData.authorLogin)
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(PrimerPalette.fgDefault)
-                        Text("· \(RelativeTimeFormatter.compactString(from: pr.createdAt))")
+                        Text("· \(RelativeTimeFormatter.compactString(from: prData.createdAt))")
                             .font(.system(size: 14.5))
                             .foregroundStyle(PrimerPalette.fgMuted)
                     }
-                    AuthorAssociationPill(association: pr.authorAssociation)
+                    AuthorAssociationPill(association: prData.authorAssociation)
                 }
+
                 Spacer()
+
+                Menu {
+                    if !prData.bodyMarkdown.isEmpty {
+                        Button {
+                            openQuoteReply(from: prData.bodyMarkdown)
+                        } label: {
+                            Label("Quote reply", systemImage: "text.quote")
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = prData.bodyMarkdown
+                            HapticFeedback.selection()
+                        } label: {
+                            Label("Copy text", systemImage: "doc.on.doc")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .frame(width: 30, height: 30)
+                }
             }
 
-            if pr.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if prData.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (prData.bodyHTML?.isEmpty ?? true) {
                 Text("No description provided.")
                     .italic()
                     .font(.subheadline)
                     .foregroundStyle(PrimerPalette.fgMuted)
             } else {
-                GitHubMarkdownView(markdown: pr.bodyMarkdown, collapsible: true, collapsedMaxHeight: 260)
+                GitHubMarkdownView(
+                    markdown: prData.bodyMarkdown,
+                    bodyHTML: prData.bodyHTML,
+                    owner: owner,
+                    repo: repo,
+                    collapsible: true,
+                    collapsedMaxHeight: 280,
+                    onOpenRoute: { route in
+                        navigationPath.append(route)
+                    }
+                )
             }
+
+            if !prData.labels.isEmpty {
+                FlowLabelLayout(spacing: 6) {
+                    ForEach(prData.labels) { lbl in
+                        IssueLabelPill(name: lbl.name, colorHex: lbl.colorHex)
+                    }
+                }
+            }
+
+            NativeReactionBarView(
+                subjectNodeID: prData.id.contains("_") || prData.id.count > 12 ? prData.id : nil,
+                reactions: reactionsBinding
+            )
         }
         .padding(16)
+    }
+
+    // MARK: - Linked Issues (`closingIssuesReferences` — e.g. `Closes #821`)
+
+    private func linkedIssuesSection(_ targets: [CrossReferenceTarget]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                OcticonView(name: "issue-opened", size: 16)
+                    .foregroundStyle(PrimerPalette.fgMuted)
+                Text("Linked issues")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                Text("(\(targets.count))")
+                    .font(.subheadline)
+                    .foregroundStyle(PrimerPalette.fgMuted)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+
+            Divider().background(PrimerPalette.hairline)
+
+            ForEach(Array(targets.enumerated()), id: \.element.id) { idx, target in
+                Button {
+                    HapticFeedback.tap()
+                    openCrossReferenceTarget(target)
+                } label: {
+                    CrossReferenceCardRow(
+                        target: target,
+                        currentOwner: owner,
+                        currentRepo: repo
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+
+                if idx + 1 < targets.count {
+                    Divider().background(PrimerPalette.hairline).padding(.leading, 56)
+                }
+            }
+        }
     }
 
     private func changesSection(_ pr: GitHubPullRequestSummary) -> some View {
@@ -268,7 +464,8 @@ struct PullRequestDetailView: View {
     }
 
     private func statusMergeBoxSection(_ pr: GitHubPullRequestSummary) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let rollup = effectiveChecksRollupState
+        return VStack(alignment: .leading, spacing: 0) {
             Text("Status")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(PrimerPalette.fgDefault)
@@ -294,7 +491,7 @@ struct PullRequestDetailView: View {
 
             Divider().background(PrimerPalette.hairline).padding(.leading, 45)
 
-            // Checks Accordion Row (Screenshot #10)
+            // Checks Accordion Row — strictly reflects real `rollup` state (never fake green!)
             Button {
                 guard !checks.isEmpty else { return }
                 HapticFeedback.selection()
@@ -303,18 +500,41 @@ struct PullRequestDetailView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: pr.checksState == .failing ? "xmark.circle.fill" : "checkmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(pr.checksState == .failing ? PrimerPalette.fgDanger : PrimerPalette.fgOpen)
+                    switch rollup {
+                    case .failing:
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(PrimerPalette.fgDanger)
+                    case .pending:
+                        Image(systemName: "clock.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(PrimerPalette.fgAttention)
+                    case .passing:
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(PrimerPalette.fgOpen)
+                    case nil:
+                        Image(systemName: "minus.circle")
+                            .font(.system(size: 18))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+
                     Text("Checks")
                         .font(.system(size: 16))
                         .foregroundStyle(PrimerPalette.fgDefault)
+
                     if !checks.isEmpty {
                         Text("(\(checks.count))")
                             .font(.subheadline)
                             .foregroundStyle(PrimerPalette.fgMuted)
+                    } else if rollup == nil {
+                        Text("· None")
+                            .font(.subheadline)
+                            .foregroundStyle(PrimerPalette.fgMuted)
                     }
+
                     Spacer()
+
                     if !checks.isEmpty {
                         Image(systemName: checksExpanded ? "chevron.up" : "chevron.down")
                             .font(.caption.weight(.semibold))
@@ -323,30 +543,37 @@ struct PullRequestDetailView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
 
             if checksExpanded {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     ForEach(checks) { run in
-                        HStack(spacing: 10) {
-                            let failed = ["failure", "cancelled", "timed_out"].contains((run.conclusion ?? "").lowercased())
-                            Image(systemName: failed ? "xmark.circle.fill" : "checkmark.circle.fill")
-                                .foregroundStyle(failed ? PrimerPalette.fgDanger : PrimerPalette.fgOpen)
-                                .font(.system(size: 14))
-                            Text(run.name)
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(PrimerPalette.fgDefault)
-                                .lineLimit(1)
-                            Spacer()
-                            if let dur = run.durationSeconds {
-                                Text("\(dur)s")
-                                    .font(ZitTypography.mono(12))
-                                    .foregroundStyle(PrimerPalette.fgMuted)
+                        Button {
+                            navigationPath.append(ZitRoute.repoActions(owner: owner, name: repo))
+                        } label: {
+                            HStack(spacing: 10) {
+                                checkRunStatusIcon(run)
+                                Text(run.name)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .lineLimit(1)
+                                Spacer()
+                                if let dur = run.durationSeconds {
+                                    Text(RelativeTimeFormatter.durationString(seconds: dur))
+                                        .font(ZitTypography.mono(12))
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
                             }
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 6)
+                            .contentShape(.rect)
                         }
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.bottom, 10)
@@ -354,21 +581,29 @@ struct PullRequestDetailView: View {
 
             Divider().background(PrimerPalette.hairline).padding(.leading, 45)
 
-            // Ready to merge row (Screenshot #10)
+            // Merge status row
             HStack(alignment: .top, spacing: 12) {
-                let canMerge = pr.viewerCanMerge && sessionStore.isAuthenticated && pr.state == "OPEN"
-                Image(systemName: canMerge ? "checkmark.circle.fill" : "xmark.circle.fill")
+                let canMerge = pr.viewerCanMerge && sessionStore.isAuthenticated && pr.state == "OPEN" && rollup != .failing
+                Image(systemName: pr.state == "MERGED" ? "checkmark.circle.fill" : (canMerge ? "checkmark.circle.fill" : "xmark.circle.fill"))
                     .font(.system(size: 18))
-                    .foregroundStyle(canMerge ? PrimerPalette.fgOpen : PrimerPalette.fgDanger)
+                    .foregroundStyle(
+                        pr.state == "MERGED"
+                            ? PrimerPalette.fgDone
+                            : (canMerge ? PrimerPalette.fgOpen : PrimerPalette.fgDanger)
+                    )
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(pr.state == "MERGED" ? "Pull request merged" : "Ready to merge")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(PrimerPalette.fgDefault)
+                    Text(
+                        pr.state == "MERGED"
+                            ? "Pull request merged"
+                            : (rollup == .failing ? "Checks failing" : "Ready to merge")
+                    )
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
 
                     if pr.state == "OPEN" {
-                        if canMerge {
+                        if pr.viewerCanMerge && sessionStore.isAuthenticated {
                             Button {
                                 Task { await performMerge() }
                             } label: {
@@ -395,6 +630,29 @@ struct PullRequestDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func checkRunStatusIcon(_ run: GitHubCheckRun) -> some View {
+        let st = run.status.lowercased()
+        let conc = (run.conclusion ?? "").lowercased()
+        if st != "completed" {
+            Image(systemName: "clock.fill")
+                .foregroundStyle(PrimerPalette.fgAttention)
+                .font(.system(size: 14))
+        } else if ["failure", "cancelled", "timed_out", "action_required"].contains(conc) {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(PrimerPalette.fgDanger)
+                .font(.system(size: 14))
+        } else if conc == "success" {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(PrimerPalette.fgOpen)
+                .font(.system(size: 14))
+        } else {
+            Image(systemName: "slash.circle")
+                .foregroundStyle(PrimerPalette.fgMuted)
+                .font(.system(size: 14))
+        }
+    }
+
     private var conversationTimelineSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Conversation")
@@ -402,11 +660,88 @@ struct PullRequestDetailView: View {
                 .foregroundStyle(PrimerPalette.fgDefault)
                 .padding(.top, 16)
 
-            ForEach(timeline) { item in
-                TimelineEventRowView(item: item)
+            ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, item in
+                TimelineEventRowView(
+                    item: $timeline[idx],
+                    repoOwner: owner,
+                    repoName: repo,
+                    onNavigate: { route in
+                        navigationPath.append(route)
+                    },
+                    onQuoteReply: { quotedBody in
+                        openQuoteReply(from: quotedBody)
+                    },
+                    onEditComment: { commentDBID, currentMarkdown in
+                        composerRequest = ActiveCommentComposerRequest(
+                            mode: .editIssueOrPRComment(commentDatabaseID: commentDBID, isPullRequest: true),
+                            initialMarkdown: currentMarkdown,
+                            editingTimelineItemID: item.id
+                        )
+                    },
+                    onDeleteComment: { commentDBID in
+                        Task { await deleteComment(commentDatabaseID: commentDBID, timelineID: item.id) }
+                    }
+                )
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    private func openQuoteReply(from rawMarkdown: String) {
+        let quoted = rawMarkdown
+            .components(separatedBy: "\n")
+            .map { "> \($0)" }
+            .joined(separator: "\n") + "\n\n"
+        composerRequest = ActiveCommentComposerRequest(
+            mode: .newIssueOrPRComment(isPullRequest: true),
+            initialMarkdown: quoted,
+            editingTimelineItemID: nil
+        )
+    }
+
+    private func updateCommentInTimeline(id: String, newMarkdown: String) {
+        guard let idx = timeline.firstIndex(where: { $0.id == id }) else { return }
+        if case .comment(let cID, let dbID, let nodeID, let author, let avatar, let assoc, _, _, let createdAt, let reactions, let canUpdate, let canDelete) = timeline[idx].payload {
+            timeline[idx] = TimelineItem(
+                id: id,
+                payload: .comment(
+                    id: cID,
+                    databaseID: dbID,
+                    nodeID: nodeID,
+                    author: author,
+                    avatarURL: avatar,
+                    association: assoc,
+                    body: newMarkdown,
+                    bodyHTML: nil,
+                    createdAt: createdAt,
+                    reactions: reactions,
+                    viewerCanUpdate: canUpdate,
+                    viewerCanDelete: canDelete
+                )
+            )
+        }
+    }
+
+    private func deleteComment(commentDatabaseID: Int, timelineID: String) async {
+        do {
+            try await GitHubAPIClient.shared.deleteIssueComment(
+                owner: owner,
+                name: repo,
+                commentDatabaseID: commentDatabaseID
+            )
+            HapticFeedback.commit()
+            timeline.removeAll { $0.id == timelineID }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openCrossReferenceTarget(_ target: CrossReferenceTarget) {
+        if target.isPullRequest {
+            navigationPath.append(ZitRoute.pullRequestDetail(owner: target.repoOwner, repo: target.repoName, number: target.number))
+        } else {
+            navigationPath.append(ZitRoute.issueDetail(owner: target.repoOwner, repo: target.repoName, number: target.number))
+        }
     }
 
     private func loadDetail(bypassCache: Bool) async {
@@ -429,7 +764,7 @@ struct PullRequestDetailView: View {
                     repo: repo,
                     number: number,
                     title: bundle.pr.title,
-                    subtitle: nil,
+                    subtitle: bundle.pr.authorLogin.caseInsensitiveCompare(sessionStore.activeLogin) == .orderedSame ? "You created" : nil,
                     commentCount: bundle.pr.commentCount,
                     updatedAt: .now
                 )
@@ -454,48 +789,197 @@ struct PullRequestDetailView: View {
     }
 }
 
-/// Shared Timeline Event renderer matching Screenshots #10, #11, #16.
+/// Reusable Cross-Reference Card Row used for `Linked issues`, `Linked pull requests`, and Timeline `referenced this` cards.
+struct CrossReferenceCardRow: View {
+    let target: CrossReferenceTarget
+    let currentOwner: String
+    let currentRepo: String
+
+    private var badgeSpec: (octicon: String, bg: Color) {
+        let st = target.state.uppercased()
+        if target.isPullRequest {
+            if target.isDraft {
+                return ("git-pull-request-draft", Color(red: 0.431, green: 0.463, blue: 0.506))
+            } else if st == "MERGED" {
+                return ("git-merge", Color(red: 0.537, green: 0.341, blue: 0.898))
+            } else if st == "CLOSED" {
+                return ("git-pull-request-closed", Color(red: 0.855, green: 0.212, blue: 0.200))
+            } else {
+                return ("git-pull-request", Color(red: 0.176, green: 0.643, blue: 0.306))
+            }
+        } else {
+            if st == "CLOSED" {
+                return ("issue-closed", Color(red: 0.537, green: 0.341, blue: 0.898))
+            } else {
+                return ("issue-opened", Color(red: 0.176, green: 0.643, blue: 0.306))
+            }
+        }
+    }
+
+    private var isSameRepo: Bool {
+        target.repoOwner.caseInsensitiveCompare(currentOwner) == .orderedSame
+            && target.repoName.caseInsensitiveCompare(currentRepo) == .orderedSame
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(badgeSpec.bg)
+                    .frame(width: 28, height: 28)
+                OcticonView(name: badgeSpec.octicon, size: 14)
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(target.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(PrimerPalette.fgDefault)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Text(isSameRepo ? "#\(target.number)" : "\(target.repoFullName)#\(target.number)")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(PrimerPalette.fgMuted)
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PrimerPalette.fgSubtle)
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// Shared Timeline Event renderer matching `github.ipa` (`photo_10`, `photo_11`, `photo_16` of `22-33-50`).
 struct TimelineEventRowView: View {
-    let item: TimelineItem
+    @Binding var item: TimelineItem
+    var repoOwner: String = ""
+    var repoName: String = ""
+    var onNavigate: ((ZitRoute) -> Void)? = nil
+    var onQuoteReply: ((String) -> Void)? = nil
+    var onEditComment: ((Int, String) -> Void)? = nil
+    var onDeleteComment: ((Int) -> Void)? = nil
 
     var body: some View {
         switch item.payload {
-        case .comment(_, let author, let avatarURL, let association, let body, let createdAt, let reactions):
+        case .comment(
+            let commentID,
+            let databaseID,
+            let nodeID,
+            let author,
+            let avatarURL,
+            let association,
+            let body,
+            let bodyHTML,
+            let createdAt,
+            let reactions,
+            let viewerCanUpdate,
+            let viewerCanDelete
+        ):
+            let commentReactionsBinding = Binding<[ReactionSummary]>(
+                get: { reactions },
+                set: { updated in
+                    item = TimelineItem(
+                        id: item.id,
+                        payload: .comment(
+                            id: commentID,
+                            databaseID: databaseID,
+                            nodeID: nodeID,
+                            author: author,
+                            avatarURL: avatarURL,
+                            association: association,
+                            body: body,
+                            bodyHTML: bodyHTML,
+                            createdAt: createdAt,
+                            reactions: updated,
+                            viewerCanUpdate: viewerCanUpdate,
+                            viewerCanDelete: viewerCanDelete
+                        )
+                    )
+                }
+            )
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    AsyncImage(url: avatarURL) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable().scaledToFill()
-                        } else {
-                            Circle().fill(PrimerPalette.canvasCard)
+                    Button {
+                        onNavigate?(.profile(login: author))
+                    } label: {
+                        AsyncImage(url: avatarURL) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable().scaledToFill()
+                            } else {
+                                Circle().fill(PrimerPalette.canvasCard)
+                            }
                         }
+                        .frame(width: 32, height: 32)
+                        .clipShape(.circle)
                     }
-                    .frame(width: 32, height: 32)
-                    .clipShape(.circle)
+                    .buttonStyle(.plain)
 
-                    Text(author)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                    Text("· \(RelativeTimeFormatter.compactString(from: createdAt))")
-                        .font(.system(size: 14))
-                        .foregroundStyle(PrimerPalette.fgMuted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(author)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                            Text("· \(RelativeTimeFormatter.compactString(from: createdAt))")
+                                .font(.system(size: 14))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                        }
+                        AuthorAssociationPill(association: association)
+                    }
+
                     Spacer()
-                    AuthorAssociationPill(association: association)
-                }
 
-                GitHubMarkdownView(markdown: body)
-
-                if !reactions.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(reactions) { r in
-                            Text("\(r.displayEmoji) \(r.count)")
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(PrimerPalette.canvasCard, in: .capsule)
+                    Menu {
+                        Button {
+                            onQuoteReply?(body)
+                        } label: {
+                            Label("Quote reply", systemImage: "text.quote")
                         }
+
+                        Button {
+                            UIPasteboard.general.string = body
+                            HapticFeedback.selection()
+                        } label: {
+                            Label("Copy text", systemImage: "doc.on.doc")
+                        }
+
+                        if viewerCanUpdate, let dbID = databaseID {
+                            Button {
+                                onEditComment?(dbID, body)
+                            } label: {
+                                Label("Edit comment", systemImage: "pencil")
+                            }
+                        }
+
+                        if viewerCanDelete, let dbID = databaseID {
+                            Divider()
+                            Button(role: .destructive) {
+                                onDeleteComment?(dbID)
+                            } label: {
+                                Label("Delete comment", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .frame(width: 28, height: 28)
                     }
                 }
+
+                GitHubMarkdownView(
+                    markdown: body,
+                    bodyHTML: bodyHTML,
+                    owner: repoOwner,
+                    repo: repoName,
+                    onOpenRoute: onNavigate
+                )
+
+                NativeReactionBarView(subjectNodeID: nodeID, reactions: commentReactionsBinding)
             }
             .padding(14)
             .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -529,94 +1013,248 @@ struct TimelineEventRowView: View {
             }
             .padding(.vertical, 4)
 
-        case .commit(_, let message, _, let passedChecks, _):
-            HStack(spacing: 12) {
-                OcticonView(name: "git-commit", size: 15)
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                Text(message)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
-                    .lineLimit(1)
-                Spacer()
-                if passedChecks {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(PrimerPalette.fgOpen)
+        case .commit(let sha, let fullSHA, let message, _, let checkState, _):
+            Button {
+                if !repoOwner.isEmpty && !repoName.isEmpty {
+                    onNavigate?(.repoCommitDetail(owner: repoOwner, name: repoName, sha: fullSHA ?? sha))
                 }
-            }
-            .padding(.vertical, 4)
+            } label: {
+                HStack(spacing: 10) {
+                    OcticonView(name: "git-commit", size: 15)
+                        .foregroundStyle(PrimerPalette.fgMuted)
 
-        case .labeled(let actor, let label, _):
-            HStack(spacing: 10) {
+                    Text(message)
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 6)
+
+                    Text(String(sha.prefix(7)))
+                        .font(ZitTypography.mono(12))
+                        .foregroundStyle(PrimerPalette.fgSubtle)
+
+                    switch checkState {
+                    case .passing:
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(PrimerPalette.fgOpen)
+                    case .failing:
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(PrimerPalette.fgDanger)
+                    case .pending:
+                        Circle()
+                            .fill(PrimerPalette.fgAttention)
+                            .frame(width: 7, height: 7)
+                    case nil:
+                        EmptyView()
+                    }
+                }
+                .padding(.vertical, 5)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+        case .labeled(let actor, let label, let isRemoved, _):
+            HStack(spacing: 8) {
                 OcticonView(name: "tag", size: 15)
                     .foregroundStyle(PrimerPalette.fgMuted)
                 Text(actor)
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(PrimerPalette.fgDefault)
-                Text("added the")
+                Text(isRemoved ? "removed" : "added")
                     .font(.system(size: 14.5))
                     .foregroundStyle(PrimerPalette.fgMuted)
                 IssueLabelPill(name: label.name, colorHex: label.colorHex)
-                Text("label")
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
+                Spacer()
             }
             .padding(.vertical, 3)
 
-        case .crossReferenced(let actor, _, let sourceNumber, let sourceTitle, let isPR, let isOpen, _):
+        case .assigned(let actor, let assignee, let isUnassigned, _):
+            HStack(spacing: 10) {
+                OcticonView(name: "person", size: 15)
+                    .foregroundStyle(PrimerPalette.fgMuted)
+                if !isUnassigned && actor.caseInsensitiveCompare(assignee) == .orderedSame {
+                    Text(Self.actorActionAttributedText(actor: actor, action: " self-assigned this"))
+                        .font(.system(size: 14.5))
+                } else {
+                    Text(Self.actorActionAttributedText(actor: actor, action: isUnassigned ? " unassigned @\(assignee)" : " assigned @\(assignee)"))
+                        .font(.system(size: 14.5))
+                }
+                Spacer()
+            }
+            .padding(.vertical, 3)
+
+        case .crossReferenced(let actor, let sourceRepo, let sourceNumber, let sourceTitle, let isPR, let state, let isDraft, let willCloseTarget, let createdAt):
+            let parts = sourceRepo.split(separator: "/").map(String.init)
+            let targetOwner = parts.first ?? repoOwner
+            let targetRepo = parts.dropFirst().first ?? repoName
+            let target = CrossReferenceTarget(
+                repoOwner: targetOwner,
+                repoName: targetRepo,
+                number: sourceNumber,
+                title: sourceTitle,
+                isPullRequest: isPR,
+                state: state,
+                stateReason: nil,
+                isDraft: isDraft
+            )
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     OcticonView(name: "cross-reference", size: 15)
                         .foregroundStyle(PrimerPalette.fgMuted)
-                    Text(Self.actorActionAttributedText(actor: actor, action: " referenced this"))
+                    Text(Self.actorActionAttributedText(actor: actor, action: willCloseTarget ? " linked a pull request that will close this" : " referenced this"))
                         .font(.system(size: 14.5))
+                    Spacer()
+                    if let createdAt {
+                        Text(RelativeTimeFormatter.compactString(from: createdAt))
+                            .font(.caption)
+                            .foregroundStyle(PrimerPalette.fgSubtle)
+                    }
                 }
 
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isOpen ? Color(red: 0.176, green: 0.643, blue: 0.306) : Color(red: 0.537, green: 0.341, blue: 0.898))
-                            .frame(width: 26, height: 26)
-                        OcticonView(name: isPR ? "git-pull-request" : "issue-opened", size: 14)
-                            .foregroundStyle(.white)
+                Button {
+                    HapticFeedback.tap()
+                    if isPR {
+                        onNavigate?(.pullRequestDetail(owner: targetOwner, repo: targetRepo, number: sourceNumber))
+                    } else {
+                        onNavigate?(.issueDetail(owner: targetOwner, repo: targetRepo, number: sourceNumber))
                     }
-                    Text("\(sourceTitle) #\(sourceNumber)")
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(PrimerPalette.fgDefault)
-                        .lineLimit(1)
-                    Spacer()
+                } label: {
+                    CrossReferenceCardRow(
+                        target: target,
+                        currentOwner: repoOwner,
+                        currentRepo: repoName
+                    )
+                    .padding(12)
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
                 }
-                .padding(12)
-                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .buttonStyle(TactilePressStyle(pressedScale: 0.99))
                 .padding(.leading, 24)
             }
             .padding(.vertical, 4)
 
-        case .review(let author, _, let state, let body, _):
+        case .connectedReference(let actor, let target, let isUnlinked, _):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    OcticonView(name: "cross-reference", size: 15)
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                    Text(
+                        Self.actorActionAttributedText(
+                            actor: actor,
+                            action: isUnlinked
+                                ? " removed a link to \(target.isPullRequest ? "a pull request" : "an issue")"
+                                : " linked \(target.isPullRequest ? "a pull request" : "an issue")"
+                        )
+                    )
+                    .font(.system(size: 14.5))
+                }
+
+                Button {
+                    HapticFeedback.tap()
+                    if target.isPullRequest {
+                        onNavigate?(.pullRequestDetail(owner: target.repoOwner, repo: target.repoName, number: target.number))
+                    } else {
+                        onNavigate?(.issueDetail(owner: target.repoOwner, repo: target.repoName, number: target.number))
+                    }
+                } label: {
+                    CrossReferenceCardRow(
+                        target: target,
+                        currentOwner: repoOwner,
+                        currentRepo: repoName
+                    )
+                    .padding(12)
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
+                }
+                .buttonStyle(TactilePressStyle(pressedScale: 0.99))
+                .padding(.leading, 24)
+            }
+            .padding(.vertical, 4)
+
+        case .referencedByCommit(let actor, let commitSHA, let commitRepo, _):
+            let parts = commitRepo.split(separator: "/").map(String.init)
+            let cOwner = parts.first ?? repoOwner
+            let cRepo = parts.dropFirst().first ?? repoName
+
+            Button {
+                if !cOwner.isEmpty && !cRepo.isEmpty {
+                    onNavigate?(.repoCommitDetail(owner: cOwner, name: cRepo, sha: commitSHA))
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    OcticonView(name: "cross-reference", size: 15)
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                    Text(Self.actorActionAttributedText(actor: actor, action: " referenced this in commit "))
+                        .font(.system(size: 14.5))
+                    Text(String(commitSHA.prefix(7)))
+                        .font(ZitTypography.mono(13, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgAccent)
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+        case .review(let author, _, let state, let body, let bodyHTML, _):
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    OcticonView(name: state == "APPROVED" ? "check" : "eye", size: 15)
-                        .foregroundStyle(state == "APPROVED" ? PrimerPalette.fgOpen : PrimerPalette.fgMuted)
-                    Text("\(author) reviewed (\(state.lowercased()))")
+                    OcticonView(
+                        name: state == "APPROVED" ? "check" : (state == "CHANGES_REQUESTED" ? "file-diff" : "eye"),
+                        size: 15
+                    )
+                    .foregroundStyle(
+                        state == "APPROVED"
+                            ? PrimerPalette.fgOpen
+                            : (state == "CHANGES_REQUESTED" ? PrimerPalette.fgDanger : PrimerPalette.fgMuted)
+                    )
+                    Text("\(author) \(Self.humanizeReviewVerb(state))")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgDefault)
                 }
-                if !body.isEmpty {
-                    GitHubMarkdownView(markdown: body)
-                        .padding(.leading, 22)
+                if !body.isEmpty || !(bodyHTML?.isEmpty ?? true) {
+                    GitHubMarkdownView(
+                        markdown: body,
+                        bodyHTML: bodyHTML,
+                        owner: repoOwner,
+                        repo: repoName,
+                        onOpenRoute: onNavigate
+                    )
+                    .padding(.leading, 22)
                 }
             }
             .padding(.vertical, 4)
 
-            case .stateChange(let actor, let action, _):
+        case .stateChange(let actor, let action, _):
             HStack(spacing: 10) {
-                OcticonView(name: action == "merged" ? "git-merge" : "issue-closed", size: 15)
-                    .foregroundStyle(action == "merged" ? PrimerPalette.fgDone : PrimerPalette.fgClosed)
-                Text("\(actor) \(action) this")
+                OcticonView(
+                    name: action == "merged" ? "git-merge" : (action == "reopened" ? "issue-reopened" : "issue-closed"),
+                    size: 15
+                )
+                .foregroundStyle(
+                    action == "merged"
+                        ? PrimerPalette.fgDone
+                        : (action == "reopened" ? PrimerPalette.fgOpen : PrimerPalette.fgDone)
+                )
+                Text(Self.actorActionAttributedText(actor: actor, action: " \(action) this"))
                     .font(.system(size: 14.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
+                Spacer()
             }
             .padding(.vertical, 3)
+        }
+    }
+
+    private static func humanizeReviewVerb(_ state: String) -> String {
+        switch state.uppercased() {
+        case "APPROVED": "approved these changes"
+        case "CHANGES_REQUESTED": "requested changes"
+        case "COMMENTED": "reviewed"
+        default: "reviewed (\(state.lowercased()))"
         }
     }
 
@@ -713,75 +1351,15 @@ struct PullRequestDiffBrowserSheet: View {
     }
 }
 
-struct CommentComposerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let owner: String
-    let repo: String
-    let number: Int
-    let onPosted: (TimelineItem) -> Void
-
-    @State private var bodyText: String = ""
-    @State private var isPosting: Bool = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("Leave a comment (GitHub Markdown)...", text: $bodyText, axis: .vertical)
-                    .lineLimit(6...16)
-                    .padding(14)
-                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14))
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(PrimerPalette.fgDanger)
-                }
-                Spacer()
-            }
-            .padding(16)
-            .background(PrimerPalette.canvasPrimary)
-            .navigationTitle("New Comment")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        Task {
-                            isPosting = true
-                            do {
-                                let item = try await GitHubAPIClient.shared.postComment(
-                                    owner: owner,
-                                    name: repo,
-                                    number: number,
-                                    body: bodyText
-                                )
-                                onPosted(item)
-                                HapticFeedback.success()
-                                dismiss()
-                            } catch {
-                                errorMessage = error.localizedDescription
-                            }
-                            isPosting = false
-                        }
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPosting)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
 struct MetadataInspectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     let labels: [GitHubLabel]
     let author: String
     let createdAt: Date?
+    var linkedTargetsTitle: String = "Linked Items"
+    var linkedTargets: [CrossReferenceTarget] = []
+    var onSelectTarget: ((CrossReferenceTarget) -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -804,6 +1382,32 @@ struct MetadataInspectorSheet: View {
                         }
                     }
                 }
+                if !linkedTargets.isEmpty {
+                    Section(linkedTargetsTitle) {
+                        ForEach(linkedTargets) { target in
+                            Button {
+                                onSelectTarget?(target)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    OcticonView(
+                                        name: target.isPullRequest ? "git-pull-request" : "issue-opened",
+                                        size: 16
+                                    )
+                                    .foregroundStyle(target.state == "OPEN" ? PrimerPalette.fgOpen : PrimerPalette.fgDone)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(target.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(PrimerPalette.fgDefault)
+                                        Text("\(target.repoFullName)#\(target.number)")
+                                            .font(.caption)
+                                            .foregroundStyle(PrimerPalette.fgMuted)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -813,6 +1417,6 @@ struct MetadataInspectorSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
