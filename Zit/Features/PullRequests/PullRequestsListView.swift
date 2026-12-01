@@ -196,7 +196,7 @@ struct PullRequestsListView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("\(pr.repoOwner) / \(pr.repoName) #\(pr.number)")
+                    Text(verbatim: "\(pr.repoOwner) / \(pr.repoName) #\(pr.number)")
                         .font(.system(size: 14.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
                         .lineLimit(1)

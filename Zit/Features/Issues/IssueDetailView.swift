@@ -17,6 +17,7 @@ struct IssueDetailView: View {
 
     @State private var issue: GitHubIssueSummary?
     @State private var timeline: [TimelineItem] = []
+    @State private var knownReferences: [CrossReferenceTarget] = []
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
     @State private var composerRequest: ActiveCommentComposerRequest?
@@ -50,6 +51,7 @@ struct IssueDetailView: View {
                                     item: $timeline[idx],
                                     repoOwner: owner,
                                     repoName: repo,
+                                    knownReferences: knownReferences,
                                     onNavigate: { route in
                                         navigationPath.append(route)
                                     },
@@ -105,11 +107,11 @@ struct IssueDetailView: View {
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(issue?.title ?? "#\(number)")
+                    Text(verbatim: issue?.title ?? "#\(number)")
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgDefault)
                         .lineLimit(1)
-                    Text("\(owner)/\(repo)")
+                    Text(verbatim: "\(owner)/\(repo)")
                         .font(.caption)
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
@@ -156,9 +158,9 @@ struct IssueDetailView: View {
                 onPostedTimelineItem: { newItem in
                     timeline.append(newItem)
                 },
-                onUpdatedMarkdown: { updatedBody in
+                onUpdatedComment: { updatedBody, updatedHTML in
                     if let targetID = req.editingTimelineItemID {
-                        updateCommentInTimeline(id: targetID, newMarkdown: updatedBody)
+                        updateCommentInTimeline(id: targetID, newMarkdown: updatedBody, newBodyHTML: updatedHTML)
                     }
                 }
             )
@@ -166,11 +168,11 @@ struct IssueDetailView: View {
         .sheet(isPresented: $showInfoSheet) {
             if let issue {
                 MetadataInspectorSheet(
-                    title: "Issue #\(issue.number)",
+                    title: "Issue #\(String(issue.number))",
                     labels: issue.labels,
                     author: issue.authorLogin,
                     createdAt: issue.createdAt,
-                    linkedTargetsTitle: "Linked Pull Requests",
+                    linkedTargetsTitle: "Linked pull requests",
                     linkedTargets: issue.linkedPullRequests,
                     onSelectTarget: { target in
                         showInfoSheet = false
@@ -218,7 +220,7 @@ struct IssueDetailView: View {
                     .frame(width: 22, height: 22)
                     .clipShape(.circle)
 
-                    Text("\(owner) / \(repo) #\(number)")
+                    Text(verbatim: "\(owner) / \(repo) #\(number)")
                         .font(.system(size: 15))
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
@@ -305,6 +307,7 @@ struct IssueDetailView: View {
                     bodyHTML: issueData.bodyHTML,
                     owner: owner,
                     repo: repo,
+                    knownReferences: knownReferences,
                     onOpenRoute: { route in
                         navigationPath.append(route)
                     }
@@ -320,24 +323,24 @@ struct IssueDetailView: View {
             }
 
             NativeReactionBarView(
-                subjectNodeID: issueData.id.contains("_") || issueData.id.count > 12 ? issueData.id : nil,
+                subjectNodeID: issueData.nodeID,
                 reactions: reactionsBinding
             )
         }
         .padding(16)
     }
 
-    // MARK: - Linked Pull Requests (`closedByPullRequestsReferences`)
+    // MARK: - Linked Pull Requests (`closedByPullRequestsReferences` — `label.linkedPullRequestsTitle`)
 
     private func linkedPullRequestsSection(_ targets: [CrossReferenceTarget]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 OcticonView(name: "git-pull-request", size: 16)
                     .foregroundStyle(PrimerPalette.fgMuted)
-                Text("Development")
+                Text("Linked pull requests")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(PrimerPalette.fgDefault)
-                Text("· \(targets.count) linked \(targets.count == 1 ? "pull request" : "pull requests")")
+                Text("(\(targets.count))")
                     .font(.subheadline)
                     .foregroundStyle(PrimerPalette.fgMuted)
                 Spacer()
@@ -381,7 +384,7 @@ struct IssueDetailView: View {
         )
     }
 
-    private func updateCommentInTimeline(id: String, newMarkdown: String) {
+    private func updateCommentInTimeline(id: String, newMarkdown: String, newBodyHTML: String?) {
         guard let idx = timeline.firstIndex(where: { $0.id == id }) else { return }
         if case .comment(let cID, let dbID, let nodeID, let author, let avatar, let assoc, _, _, let createdAt, let reactions, let canUpdate, let canDelete) = timeline[idx].payload {
             timeline[idx] = TimelineItem(
@@ -394,7 +397,7 @@ struct IssueDetailView: View {
                     avatarURL: avatar,
                     association: assoc,
                     body: newMarkdown,
-                    bodyHTML: nil,
+                    bodyHTML: newBodyHTML,
                     createdAt: createdAt,
                     reactions: reactions,
                     viewerCanUpdate: canUpdate,
@@ -433,6 +436,41 @@ struct IssueDetailView: View {
             self.issue = res.issue
             self.timeline = res.timeline
             self.errorMessage = nil
+
+            var seedRefs = res.issue.linkedPullRequests
+            var allTexts = [res.issue.bodyMarkdown]
+            for ev in res.timeline {
+                switch ev.payload {
+                case .crossReferenced(_, let srcRepo, let srcNum, let srcTitle, let isPR, let st, let isDr, _, _):
+                    let p = srcRepo.split(separator: "/").map(String.init)
+                    seedRefs.append(
+                        CrossReferenceTarget(
+                            repoOwner: p.first ?? owner,
+                            repoName: p.dropFirst().first ?? repo,
+                            number: srcNum,
+                            title: srcTitle,
+                            isPullRequest: isPR,
+                            state: st,
+                            stateReason: nil,
+                            isDraft: isDr
+                        )
+                    )
+                case .connectedReference(_, let target, _, _):
+                    seedRefs.append(target)
+                case .comment(_, _, _, _, _, _, let body, _, _, _, _, _):
+                    allTexts.append(body)
+                default:
+                    break
+                }
+            }
+            self.knownReferences = seedRefs
+            let hydrated = await GitHubAPIClient.shared.hydrateReferencedTargets(
+                in: allTexts,
+                defaultOwner: owner,
+                defaultRepo: repo,
+                existing: seedRefs
+            )
+            self.knownReferences = hydrated
             sessionStore.recordRecentItem(
                 RecentActivityItem(
                     id: "\(owner)/\(repo)#\(number)",

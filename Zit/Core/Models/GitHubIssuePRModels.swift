@@ -121,6 +121,7 @@ nonisolated struct GitHubPullRequestSummary: Identifiable, Codable, Hashable, Se
     let viewerCanMerge: Bool
     let createdAt: Date?
     let updatedAt: Date?
+    var mergedAt: Date? = nil
     var reactions: [ReactionSummary]
     var closingIssues: [CrossReferenceTarget] = []
     var viewerCanUpdate: Bool = false

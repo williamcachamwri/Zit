@@ -579,7 +579,7 @@ struct InboxNotificationsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(
-                            thread.subjectNumber != nil
+                            verbatim: thread.subjectNumber != nil
                                 ? "\(thread.repoOwner) / \(thread.repoName) #\(thread.subjectNumber!)"
                                 : "\(thread.repoOwner) / \(thread.repoName)"
                         )
@@ -839,7 +839,30 @@ struct InboxFilterByRepositorySheet: View {
                 }
             }
             .background(PrimerPalette.canvasPrimary)
-            .searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filter repositories")
+            .safeAreaInset(edge: .bottom) {
+                if repositories.count > 12 {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        TextField("Filter repositories", text: $searchQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .foregroundStyle(PrimerPalette.fgDefault)
+                        if !searchQuery.isEmpty {
+                            Button { searchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 10)
+                }
+            }
             .navigationTitle("Filter by Repository")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

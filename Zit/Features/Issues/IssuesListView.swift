@@ -201,7 +201,7 @@ struct IssuesListView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("\(issue.repoOwner) / \(issue.repoName) #\(issue.number)")
+                    Text(verbatim: "\(issue.repoOwner) / \(issue.repoName) #\(issue.number)")
                         .font(.system(size: 14.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
                         .lineLimit(1)

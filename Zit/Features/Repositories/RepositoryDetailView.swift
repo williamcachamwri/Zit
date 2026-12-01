@@ -186,7 +186,7 @@ struct RepositoryDetailView: View {
             }
         }
         .confirmationDialog(
-            "You already have a fork or repository with this name",
+            "Repository already exists",
             isPresented: $showExistingForkDialog,
             titleVisibility: .visible
         ) {
@@ -194,11 +194,11 @@ struct RepositoryDetailView: View {
                 let parts = existingFullName.split(separator: "/").map(String.init)
                 let fOwner = parts.first ?? sessionStore.activeLogin
                 let fName = parts.dropFirst().first ?? repo.name
-                Button("View \(existingFullName)") {
+                Button("View existing fork for this account (\(existingFullName))") {
                     navigationPath.append(ZitRoute.repositoryDetail(owner: fOwner, name: fName))
                 }
                 if canForkOrg && !repo.isArchived {
-                    Button("Fork to another owner…") {
+                    Button("Create fork in an organization…") {
                         showCreateForkSheet = true
                     }
                 }
@@ -1182,64 +1182,126 @@ struct CreateForkSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 10) {
-                        OcticonView(name: "repo-forked", size: 18)
-                            .foregroundStyle(PrimerPalette.fgMuted)
-                        VStack(alignment: .leading, spacing: 2) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Header Context Card (`label.status.forking` + `label.creating.fork.personal.account`)
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(PrimerPalette.canvasCard)
+                                .frame(width: 40, height: 40)
+                            OcticonView(name: "repo-forked", size: 18)
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("Forking \(repository.fullName)")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(PrimerPalette.fgDefault)
-                            Text("A fork is a copy of a repository that lets you freely experiment with changes.")
-                                .font(.caption)
-                                .foregroundStyle(PrimerPalette.fgMuted)
+                            Text(
+                                selectedOwner.caseInsensitiveCompare(sessionStore.activeLogin) == .orderedSame || selectedOwner.isEmpty
+                                    ? "You are creating a fork in your personal account."
+                                    : "You are creating a fork in \(selectedOwner)."
+                            )
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(PrimerPalette.fgMuted)
                         }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                Section("Destination") {
-                    if candidateOwners.count > 1 {
-                        Picker("Owner", selection: $selectedOwner) {
-                            ForEach(candidateOwners, id: \.self) { candidate in
-                                Text(candidate).tag(candidate)
-                            }
-                        }
-                    } else {
-                        HStack {
-                            Text("Owner")
-                            Spacer()
-                            Text(selectedOwner.isEmpty ? sessionStore.activeLogin : selectedOwner)
-                                .foregroundStyle(PrimerPalette.fgMuted)
-                        }
-                    }
-
-                    HStack {
-                        Text("Repository name")
                         Spacer()
-                        TextField(repository.name, text: $customRepoName)
-                            .multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
                     }
-                }
+                    .padding(16)
+                    .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                Section {
-                    Toggle("Copy the \(repository.defaultBranch) branch only", isOn: $defaultBranchOnly)
-                } footer: {
-                    Text("Contribute back to \(repository.fullName) without copying historical release branches.")
-                }
+                    // Owner & Repository Name Card (`photo_14_22-33-50.jpg` dark card style)
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text("Owner")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer()
+                                if candidateOwners.count > 1 {
+                                    Menu {
+                                        ForEach(candidateOwners, id: \.self) { candidate in
+                                            Button {
+                                                selectedOwner = candidate
+                                            } label: {
+                                                if selectedOwner == candidate {
+                                                    Label(candidate, systemImage: "checkmark")
+                                                } else {
+                                                    Text(candidate)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Text(selectedOwner.isEmpty ? sessionStore.activeLogin : selectedOwner)
+                                                .font(.system(size: 17))
+                                                .foregroundStyle(PrimerPalette.fgAccent)
+                                            Image(systemName: "chevron.up.chevron.down")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(PrimerPalette.fgAccent)
+                                        }
+                                    }
+                                } else {
+                                    Text(selectedOwner.isEmpty ? sessionStore.activeLogin : selectedOwner)
+                                        .font(.system(size: 17))
+                                        .foregroundStyle(PrimerPalette.fgMuted)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 15)
 
-                if let errorMessage {
-                    Section {
+                            Divider().background(PrimerPalette.hairline).padding(.leading, 16)
+
+                            HStack {
+                                Text("Repository name")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer(minLength: 12)
+                                TextField(repository.name, text: $customRepoName)
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 15)
+                        }
+                        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        Text("By default, forks are named the same as their upstream repository. You can customize the name to distinguish it further.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .padding(.horizontal, 6)
+                    }
+
+                    // Default branch toggle (`label.fork.toggle.description`)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle(isOn: $defaultBranchOnly) {
+                            Text("Copy the \(repository.defaultBranch) branch only")
+                                .font(.system(size: 16.5))
+                                .foregroundStyle(PrimerPalette.fgDefault)
+                        }
+                        .tint(PrimerPalette.fgAccent)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        Text("Contribute back to \(repository.fullName) by adding your own branch.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                            .padding(.horizontal, 6)
+                    }
+
+                    if let errorMessage {
                         Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(PrimerPalette.fgDanger)
+                            .padding(.horizontal, 6)
                     }
                 }
+                .padding(16)
             }
-            .scrollContentBackground(.hidden)
             .background(PrimerPalette.canvasPrimary)
             .navigationTitle("New Fork")
             .navigationBarTitleDisplayMode(.inline)
@@ -1251,6 +1313,7 @@ struct CreateForkSheet: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .semibold))
                     }
+                    .accessibilityLabel("Close")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -1259,11 +1322,12 @@ struct CreateForkSheet: View {
                         if isCreating {
                             ProgressView()
                         } else {
-                            Text("Create")
-                                .fontWeight(.semibold)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 15, weight: .bold))
                         }
                     }
                     .disabled(isCreating || customRepoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Create Fork")
                 }
             }
             .onAppear {

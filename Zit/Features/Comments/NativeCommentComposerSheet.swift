@@ -483,6 +483,7 @@ struct NativeCommentComposerSheet: View {
     var autoFocus: Bool = true
     var onPostedTimelineItem: ((TimelineItem) -> Void)? = nil
     var onUpdatedMarkdown: ((String) -> Void)? = nil
+    var onUpdatedComment: ((String, String?) -> Void)? = nil
     var onPostedDiscussionComment: ((GitHubDiscussionComment) -> Void)? = nil
 
     private enum EditorTab: String, CaseIterable {
@@ -516,18 +517,18 @@ struct NativeCommentComposerSheet: View {
 
     private var headerPrimaryTitle: String {
         switch mode {
-        case .newIssueOrPRComment: "New Comment"
+        case .newIssueOrPRComment: "Add Comment"
         case .editIssueOrPRComment: "Edit Comment"
-        case .discussionReply: "New Reply"
+        case .discussionReply: "Write Comment"
         }
     }
 
     private var headerSecondarySubtitle: String {
         switch mode {
         case .newIssueOrPRComment(let isPR), .editIssueOrPRComment(_, let isPR):
-            "\(isPR ? "Pull Request" : "Issue") #\(number) · \(owner)/\(repo)"
+            "\(isPR ? "Pull Request" : "Issue") #\(String(number)) · \(owner)/\(repo)"
         case .discussionReply:
-            "Discussion #\(number) · \(owner)/\(repo)"
+            "Discussion #\(String(number)) · \(owner)/\(repo)"
         }
     }
 
@@ -576,8 +577,8 @@ struct NativeCommentComposerSheet: View {
                     MarkdownEditorTextView(
                         text: $bodyText,
                         placeholder: sessionStore.activeLogin.isEmpty
-                            ? "Leave a comment"
-                            : "Leave a comment as @\(sessionStore.activeLogin)…",
+                            ? "Leave a comment…"
+                            : "Leave a comment as \(sessionStore.activeLogin)…",
                         bridge: bridge,
                         autoFocusOnAppear: autoFocus
                     )
@@ -819,7 +820,7 @@ struct NativeCommentComposerSheet: View {
                                         )
                                         .foregroundStyle(ref.isOpen ? PrimerPalette.fgOpen : PrimerPalette.fgDone)
 
-                                        Text("#\(ref.number)")
+                                        Text(verbatim: "#\(ref.number)")
                                             .font(.system(size: 13.5, weight: .bold))
                                             .foregroundStyle(PrimerPalette.fgDefault)
 
@@ -1032,6 +1033,7 @@ struct NativeCommentComposerSheet: View {
                     body: bodyText
                 )
                 onUpdatedMarkdown?(updated.body)
+                onUpdatedComment?(updated.body, updated.bodyHTML)
                 HapticFeedback.success()
                 dismiss()
 
@@ -1141,9 +1143,7 @@ struct NativeReactionBarView: View {
                 reactionCode: content,
                 currentlyReacted: wasReacted
             )
-            if !synced.isEmpty {
-                reactions = synced
-            }
+            reactions = synced
         } catch {
             // Rollback on failure
             if let idx = reactions.firstIndex(where: { $0.content == content }) {

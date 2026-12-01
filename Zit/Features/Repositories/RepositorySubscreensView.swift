@@ -811,7 +811,7 @@ struct RepoActionsListView: View {
                 HStack(spacing: 10) {
                     OcticonView(name: "alert", size: 15)
                         .foregroundStyle(PrimerPalette.fgAttention)
-                    Text("This workflow is currently disabled (\(wf.state.replacingOccurrences(of: "_", with: " "))).")
+                    Text("This workflow was manually disabled.")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(PrimerPalette.fgAttention)
                     Spacer()
@@ -824,7 +824,7 @@ struct RepoActionsListView: View {
                 HStack(spacing: 12) {
                     OcticonView(name: "info", size: 15)
                         .foregroundStyle(PrimerPalette.fgAccent)
-                    Text("This workflow has a workflow_dispatch event trigger.")
+                    Text("This workflow has a `workflow_dispatch` event trigger.")
                         .font(.system(size: 13.5))
                         .foregroundStyle(PrimerPalette.fgDefault)
                         .lineLimit(2)
@@ -833,7 +833,7 @@ struct RepoActionsListView: View {
                         HapticFeedback.tap()
                         showDispatchSheet = true
                     } label: {
-                        Text("Run workflow")
+                        Text("Run Workflow")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -949,8 +949,8 @@ struct RepoActionsListView: View {
                     workflow: wf,
                     branches: availableBranches.isEmpty ? ["main"] : availableBranches,
                     inputs: dispatchConfig.inputs
-                ) { dispatchedBranch in
-                    statusToast = "Workflow '\(wf.name)' triggered on \(dispatchedBranch)."
+                ) { _ in
+                    statusToast = "Workflow run was successfully requested."
                     Task {
                         try? await Task.sleep(for: .seconds(2))
                         await loadRuns(bypassCache: true)
@@ -1023,7 +1023,7 @@ struct RepoActionsListView: View {
                 HStack(spacing: 8) {
                     BranchRefPill(refText: run.headBranch)
 
-                    Text("\(run.event.replacingOccurrences(of: "_", with: " ")) by \(run.actorLogin)")
+                    Text(run.triggerSummary)
                         .font(.system(size: 13))
                         .foregroundStyle(PrimerPalette.fgMuted)
                         .lineLimit(1)
@@ -1377,7 +1377,7 @@ struct DispatchWorkflowSheet: View {
     }
 }
 
-// MARK: - `ActionWorkflowRunView` (`WorkflowRunDetailView`)
+// MARK: - `WorkflowSummaryViewController` (`WorkflowRunDetailView` — `Actions.framework` parity!)
 
 struct WorkflowRunDetailView: View {
     @Environment(\.dismiss) private var dismiss
@@ -1387,35 +1387,30 @@ struct WorkflowRunDetailView: View {
     @Binding var navigationPath: NavigationPath
 
     @State private var jobs: [WorkflowJobItem] = []
+    @State private var artifactsCount: Int = 0
+    @State private var showFailedJobsOnly: Bool = false
+    @State private var showCancelConfirmation: Bool = false
     @State private var isLoadingJobs: Bool = true
     @State private var isMutatingRun: Bool = false
     @State private var bannerMessage: String?
 
-    private var statusBadgePill: (label: String, bg: Color) {
-        let st = run.status.lowercased()
-        let conc = (run.conclusion ?? "").lowercased()
-        if st != "completed" {
-            return ("In progress", Color(red: 0.72, green: 0.50, blue: 0.08))
-        } else if conc == "success" {
-            return ("Succeeded", Color(red: 0.137, green: 0.525, blue: 0.212))
-        } else if ["failure", "timed_out", "action_required"].contains(conc) {
-            return ("Failed", Color(red: 0.855, green: 0.212, blue: 0.200))
-        } else if conc == "cancelled" {
-            return ("Cancelled", Color(red: 0.431, green: 0.463, blue: 0.506))
-        } else {
-            return (conc.isEmpty ? st.capitalized : conc.capitalized, Color(red: 0.431, green: 0.463, blue: 0.506))
-        }
+    private var failedJobs: [WorkflowJobItem] {
+        jobs.filter { ["failure", "timed_out", "startup_failure", "action_required"].contains(($0.conclusion ?? "").lowercased()) }
+    }
+
+    private var displayedJobs: [WorkflowJobItem] {
+        showFailedJobsOnly ? failedJobs : jobs
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // Header Block
-                VStack(alignment: .leading, spacing: 12) {
+                // Header Block (`workflow.run.number.with.trigger = '%1$@ #%2$@ (%3$@)'`)
+                VStack(alignment: .leading, spacing: 10) {
                     Button {
                         navigationPath.append(ZitRoute.repositoryDetail(owner: owner, name: name))
                     } label: {
-                        Text("\(owner) / \(name)")
+                        Text(verbatim: "\(owner) / \(name)")
                             .font(.system(size: 15))
                             .foregroundStyle(PrimerPalette.fgMuted)
                     }
@@ -1425,22 +1420,38 @@ struct WorkflowRunDetailView: View {
                         .font(ZitTypography.title(22))
                         .foregroundStyle(PrimerPalette.fgDefault)
 
-                    Text("\(run.name) #\(run.runNumber)")
-                        .font(.system(size: 15))
+                    Text(verbatim: "\(run.name) #\(run.runNumber) (\(run.triggerSummary))")
+                        .font(.system(size: 14.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
 
                     HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            WorkflowRunStatusBadge(status: run.status, conclusion: run.conclusion, size: 15)
-                            Text(statusBadgePill.label)
-                                .font(.system(size: 13.5, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(statusBadgePill.bg, in: .capsule)
-
                         BranchRefPill(refText: run.headBranch)
+
+                        if let prNum = run.pullRequestNumber {
+                            Button {
+                                navigationPath.append(ZitRoute.pullRequestDetail(owner: owner, repo: name, number: prNum))
+                            } label: {
+                                HStack(spacing: 4) {
+                                    OcticonView(name: "git-pull-request", size: 12)
+                                    Text(verbatim: "#\(prNum)")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundStyle(PrimerPalette.fgAccent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(PrimerPalette.bgAccentMuted, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if run.runAttempt > 1 {
+                            Text(verbatim: "Attempt #\(run.runAttempt)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(PrimerPalette.canvasCard, in: .capsule)
+                        }
                     }
                 }
                 .padding(16)
@@ -1459,96 +1470,57 @@ struct WorkflowRunDetailView: View {
                     .background(PrimerPalette.bgAccentMuted)
                 }
 
-                Divider().background(PrimerPalette.hairline)
-
-                // Run Summary Metadata Card
-                VStack(spacing: 0) {
-                    metadataRow(
-                        octicon: "zap",
-                        title: "Triggered via",
-                        value: "\(run.event.replacingOccurrences(of: "_", with: " ")) by @\(run.actorLogin)"
-                    )
-
-                    Divider().background(PrimerPalette.hairline).padding(.leading, 46)
-
-                    Button {
-                        let full = run.fullHeadSHA ?? ""
-                        navigationPath.append(
-                            ZitRoute.repoCommitDetail(
-                                owner: owner,
-                                name: name,
-                                sha: full.isEmpty ? run.headSHA : full
-                            )
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            OcticonView(name: "git-commit", size: 16)
-                                .foregroundStyle(PrimerPalette.fgMuted)
-                                .frame(width: 20)
-                            Text("Commit")
-                                .font(.system(size: 15.5))
+                // `WorkflowSummaryViewController` 3-Column Summary Table (`Status` | `Duration` | `Artifacts`)
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Status")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        HStack(spacing: 6) {
+                            WorkflowRunStatusBadge(status: run.status, conclusion: run.conclusion, size: 16)
+                            Text(run.humanStatusTitle)
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(PrimerPalette.fgDefault)
-                            Spacer()
-                            Text(run.headSHA)
-                                .font(ZitTypography.mono(14, weight: .medium))
-                                .foregroundStyle(PrimerPalette.fgAccent)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(PrimerPalette.fgSubtle)
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-                        .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if let dur = run.durationSeconds {
-                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
-                        metadataRow(
-                            octicon: "clock",
-                            title: "Total duration",
-                            value: RelativeTimeFormatter.durationString(seconds: dur)
-                        )
-                    }
+                    Rectangle()
+                        .fill(PrimerPalette.hairline)
+                        .frame(width: 0.8, height: 36)
+                        .padding(.horizontal, 10)
 
-                    if run.runAttempt > 1 {
-                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
-                        metadataRow(
-                            octicon: "sync",
-                            title: "Attempt",
-                            value: "#\(run.runAttempt)"
-                        )
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Duration")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        Text(run.durationSeconds.map(WorkflowJobItem.formatDuration) ?? "—")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(PrimerPalette.fgDefault)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if let wfPath = run.workflowPath, !wfPath.isEmpty {
-                        Divider().background(PrimerPalette.hairline).padding(.leading, 46)
-                        Button {
-                            navigationPath.append(
-                                ZitRoute.repoCodeFile(owner: owner, name: name, branch: run.headBranch, path: wfPath)
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                OcticonView(name: "file-code", size: 16)
-                                    .foregroundStyle(PrimerPalette.fgMuted)
-                                    .frame(width: 20)
-                                Text("Workflow file")
-                                    .font(.system(size: 15.5))
-                                    .foregroundStyle(PrimerPalette.fgDefault)
-                                Spacer()
-                                Text((wfPath as NSString).lastPathComponent)
-                                    .font(ZitTypography.mono(13.5))
-                                    .foregroundStyle(PrimerPalette.fgMuted)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 13)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
+                    Rectangle()
+                        .fill(PrimerPalette.hairline)
+                        .frame(width: 0.8, height: 36)
+                        .padding(.horizontal, 10)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Artifacts")
+                            .font(.system(size: 13))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                        Text(verbatim: "\(artifactsCount)")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(PrimerPalette.fgDefault)
                     }
+                    .frame(width: 78, alignment: .leading)
                 }
+                .padding(14)
+                .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PrimerPalette.hairline, lineWidth: 0.7))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
 
                 Rectangle()
                     .fill(Color.black.opacity(0.35))
@@ -1556,18 +1528,48 @@ struct WorkflowRunDetailView: View {
                     .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
                     .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
 
-                // Jobs Section (`ActionJobsListView`)
+                // Jobs Section (`label.actions.jobs`, `label.all.jobs.count`, `label.failed.jobs.count`)
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Jobs")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(PrimerPalette.fgDefault)
-                        if !jobs.isEmpty {
-                            Text("(\(jobs.count))")
+
+                        Spacer()
+
+                        if !failedJobs.isEmpty && failedJobs.count < jobs.count {
+                            HStack(spacing: 6) {
+                                Button {
+                                    HapticFeedback.selection()
+                                    showFailedJobsOnly = false
+                                } label: {
+                                    Text("All Jobs · \(jobs.count)")
+                                        .font(.system(size: 12.5, weight: !showFailedJobsOnly ? .semibold : .regular))
+                                        .foregroundStyle(!showFailedJobsOnly ? PrimerPalette.fgDefault : PrimerPalette.fgMuted)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(!showFailedJobsOnly ? PrimerPalette.canvasCard : Color.clear, in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    HapticFeedback.selection()
+                                    showFailedJobsOnly = true
+                                } label: {
+                                    Text("Failed Jobs · \(failedJobs.count)")
+                                        .font(.system(size: 12.5, weight: showFailedJobsOnly ? .semibold : .regular))
+                                        .foregroundStyle(showFailedJobsOnly ? PrimerPalette.fgDanger : PrimerPalette.fgMuted)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(showFailedJobsOnly ? PrimerPalette.bgDangerMuted : Color.clear, in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else if !jobs.isEmpty {
+                            Text("All Jobs · \(jobs.count)")
                                 .font(.subheadline)
                                 .foregroundStyle(PrimerPalette.fgMuted)
                         }
-                        Spacer()
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -1581,20 +1583,20 @@ struct WorkflowRunDetailView: View {
                                 .padding(.vertical, 32)
                             Spacer()
                         }
-                    } else if jobs.isEmpty {
+                    } else if displayedJobs.isEmpty {
                         Text("No jobs reported for this workflow run.")
                             .font(.subheadline)
                             .foregroundStyle(PrimerPalette.fgMuted)
                             .padding(16)
                     } else {
-                        ForEach(Array(jobs.enumerated()), id: \.element.id) { idx, job in
+                        ForEach(Array(displayedJobs.enumerated()), id: \.element.id) { idx, job in
                             Button {
                                 HapticFeedback.tap()
                                 navigationPath.append(
                                     ZitRoute.workflowJobLogs(
                                         owner: owner,
                                         name: name,
-                                        runTitle: "\(run.name) #\(run.runNumber)",
+                                        runTitle: "\(run.name) #\(String(run.runNumber))",
                                         job: job
                                     )
                                 )
@@ -1603,10 +1605,91 @@ struct WorkflowRunDetailView: View {
                             }
                             .buttonStyle(TactilePressStyle(pressedScale: 0.99))
 
-                            if idx + 1 < jobs.count {
+                            if idx + 1 < displayedJobs.count {
                                 Divider().background(PrimerPalette.hairline).padding(.leading, 50)
                             }
                         }
+                    }
+                }
+
+                Rectangle()
+                    .fill(Color.black.opacity(0.35))
+                    .frame(height: 10)
+                    .overlay(alignment: .top) { Divider().background(PrimerPalette.hairline) }
+                    .overlay(alignment: .bottom) { Divider().background(PrimerPalette.hairline) }
+
+                // Commit & Workflow File Section (`WorkflowSummaryViewController` bottom section)
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        let full = run.fullHeadSHA ?? ""
+                        navigationPath.append(
+                            ZitRoute.repoCommitDetail(
+                                owner: owner,
+                                name: name,
+                                sha: full.isEmpty ? run.headSHA : full
+                            )
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: run.actorAvatarURL) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFill()
+                                } else {
+                                    Circle().fill(PrimerPalette.canvasCard)
+                                }
+                            }
+                            .frame(width: 28, height: 28)
+                            .clipShape(.circle)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(run.displayTitle)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                    .lineLimit(1)
+                                Text(verbatim: "Commit \(run.headSHA) by \(run.actorLogin)")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                            }
+
+                            Spacer()
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PrimerPalette.fgSubtle)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+
+                    if let wfPath = run.workflowPath, !wfPath.isEmpty {
+                        Divider().background(PrimerPalette.hairline).padding(.leading, 56)
+                        Button {
+                            navigationPath.append(
+                                ZitRoute.repoCodeFile(owner: owner, name: name, branch: run.headBranch, path: wfPath)
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                OcticonView(name: "file-code", size: 17)
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                    .frame(width: 28)
+                                Text("View workflow file")
+                                    .font(.system(size: 15.5))
+                                    .foregroundStyle(PrimerPalette.fgDefault)
+                                Spacer()
+                                Text((wfPath as NSString).lastPathComponent)
+                                    .font(ZitTypography.mono(13))
+                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1621,11 +1704,11 @@ struct WorkflowRunDetailView: View {
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text("\(run.name) #\(run.runNumber)")
+                    Text(verbatim: "\(run.name) #\(run.runNumber)")
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgDefault)
                         .lineLimit(1)
-                    Text("\(owner)/\(name)")
+                    Text(verbatim: "\(owner)/\(name)")
                         .font(.caption)
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
@@ -1634,7 +1717,7 @@ struct WorkflowRunDetailView: View {
                 Menu {
                     if run.status.lowercased() != "completed" {
                         Button(role: .destructive) {
-                            Task { await cancelRun() }
+                            showCancelConfirmation = true
                         } label: {
                             Label("Cancel workflow", systemImage: "stop.circle")
                         }
@@ -1679,6 +1762,16 @@ struct WorkflowRunDetailView: View {
                 .accessibilityLabel("Workflow Run Actions")
             }
         }
+        .confirmationDialog(
+            "Are you sure you want to cancel this workflow?",
+            isPresented: $showCancelConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Cancel workflow", role: .destructive) {
+                Task { await cancelRun() }
+            }
+            Button("Keep Running", role: .cancel) {}
+        }
         .refreshable {
             await loadJobs()
         }
@@ -1687,27 +1780,8 @@ struct WorkflowRunDetailView: View {
         }
     }
 
-    private func metadataRow(octicon: String, title: String, value: String) -> some View {
-        HStack(spacing: 12) {
-            OcticonView(name: octicon, size: 16)
-                .foregroundStyle(PrimerPalette.fgMuted)
-                .frame(width: 20)
-            Text(title)
-                .font(.system(size: 15.5))
-                .foregroundStyle(PrimerPalette.fgDefault)
-            Spacer()
-            Text(value)
-                .font(.system(size: 14.5))
-                .foregroundStyle(PrimerPalette.fgMuted)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-    }
-
     private func jobRow(_ job: WorkflowJobItem) -> some View {
         let failedStep = job.steps.first { ["failure", "timed_out"].contains(($0.conclusion ?? "").lowercased()) }
-        let completedSteps = job.steps.filter { $0.status.lowercased() == "completed" }.count
 
         return HStack(spacing: 14) {
             WorkflowRunStatusBadge(status: job.status, conclusion: job.conclusion, size: 20)
@@ -1718,25 +1792,19 @@ struct WorkflowRunDetailView: View {
                     .foregroundStyle(PrimerPalette.fgDefault)
                     .multilineTextAlignment(.leading)
 
+                Text(job.humanSubtitle)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(failedStep != nil ? PrimerPalette.fgDanger : PrimerPalette.fgMuted)
+
                 if let failedStep {
-                    Text("Failed at: \(failedStep.name)")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(PrimerPalette.fgDanger)
-                        .lineLimit(1)
-                } else if !job.steps.isEmpty {
-                    Text("\(completedSteps)/\(job.steps.count) steps completed")
-                        .font(.system(size: 13.5))
+                    Text("Failed step: \(failedStep.name)")
+                        .font(.system(size: 12.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
+                        .lineLimit(1)
                 }
             }
 
             Spacer()
-
-            if let dur = job.durationSeconds {
-                Text(RelativeTimeFormatter.durationString(seconds: dur))
-                    .font(ZitTypography.mono(12.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
-            }
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -1753,7 +1821,10 @@ struct WorkflowRunDetailView: View {
 
     private func loadJobs() async {
         isLoadingJobs = true
-        jobs = (try? await GitHubAPIClient.shared.fetchWorkflowRunJobs(owner: owner, name: name, runID: numericRunID)) ?? []
+        async let jobsTask = (try? GitHubAPIClient.shared.fetchWorkflowRunJobs(owner: owner, name: name, runID: numericRunID, bypassCache: true)) ?? []
+        async let artifactsTask = GitHubAPIClient.shared.fetchWorkflowRunArtifactsCount(owner: owner, name: name, runID: numericRunID)
+        jobs = await jobsTask
+        artifactsCount = await artifactsTask
         isLoadingJobs = false
     }
 
@@ -1811,19 +1882,23 @@ struct WorkflowJobStepsAndLogsView: View {
     @State private var logsError: String?
     @State private var logSearchQuery: String = ""
     @State private var showTimestamps: Bool = false
+    @State private var showAllLogLines: Bool = false
 
-    private var filteredLogLines: [(index: Int, line: String)] {
-        let allLines = rawLogs.components(separatedBy: "\n")
+    private var processedLog: WorkflowLogProcessor.ProcessedLog {
         let q = logSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var out: [(Int, String)] = []
-        out.reserveCapacity(min(allLines.count, 2500))
-        for (idx, rawLine) in allLines.prefix(3500).enumerated() {
-            let formatted = showTimestamps ? rawLine : Self.stripLeadingISOTimestamp(rawLine)
-            if q.isEmpty || formatted.lowercased().contains(q) {
-                out.append((idx + 1, formatted))
-            }
-        }
-        return out
+        let base = WorkflowLogProcessor.process(
+            rawLogs,
+            limit: 3500,
+            showAll: showAllLogLines || !q.isEmpty
+        )
+        guard !q.isEmpty else { return base }
+        let matched = base.lines.filter { $0.content.lowercased().contains(q) }
+        return WorkflowLogProcessor.ProcessedLog(
+            lines: matched,
+            totalLineCount: base.totalLineCount,
+            isTruncated: false,
+            firstErrorLineID: matched.first(where: \.isError)?.id
+        )
     }
 
     var body: some View {
@@ -1863,7 +1938,7 @@ struct WorkflowJobStepsAndLogsView: View {
                             UIPasteboard.general.string = rawLogs
                             HapticFeedback.selection()
                         } label: {
-                            Label("Copy full log", systemImage: "doc.on.doc")
+                            Label("Copy All Logs", systemImage: "doc.on.doc")
                         }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -1925,7 +2000,7 @@ struct WorkflowJobStepsAndLogsView: View {
                             HStack(spacing: 12) {
                                 WorkflowRunStatusBadge(status: step.status, conclusion: step.conclusion, size: 18)
 
-                                Text("\(step.number).")
+                                Text(verbatim: "\(step.number).")
                                     .font(ZitTypography.mono(13))
                                     .foregroundStyle(PrimerPalette.fgSubtle)
                                     .frame(width: 24, alignment: .trailing)
@@ -1997,39 +2072,81 @@ struct WorkflowJobStepsAndLogsView: View {
                 Spacer()
                 ContentUnavailableView("Logs Unavailable", systemImage: "terminal", description: Text(logsError))
                 Spacer()
-            } else if filteredLogLines.isEmpty {
+            } else if processedLog.lines.isEmpty {
                 Spacer()
                 ContentUnavailableView("No Matching Log Lines", systemImage: "magnifyingglass")
                 Spacer()
             } else {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(filteredLogLines, id: \.index) { entry in
-                            let lower = entry.line.lowercased()
-                            let isError = lower.contains("##[error]") || lower.contains("error:")
-                            let isWarn = lower.contains("##[warning]") || lower.contains("warning:")
-
-                            HStack(alignment: .top, spacing: 10) {
-                                Text("\(entry.index)")
-                                    .font(ZitTypography.mono(11))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
-                                    .frame(width: 40, alignment: .trailing)
-
-                                Text(entry.line.replacingOccurrences(of: "##[error]", with: "✖ ").replacingOccurrences(of: "##[warning]", with: "⚠ "))
-                                    .font(ZitTypography.mono(12))
-                                    .foregroundStyle(
-                                        isError
-                                            ? PrimerPalette.fgDanger
-                                            : (isWarn ? PrimerPalette.fgAttention : PrimerPalette.fgDefault.opacity(0.92))
-                                    )
+                let proc = processedLog
+                VStack(spacing: 0) {
+                    if proc.isTruncated {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(PrimerPalette.fgAttention)
+                            Text("Showing error & tail lines of \(proc.totalLineCount.formatted()) total lines.")
+                                .font(.caption)
+                                .foregroundStyle(PrimerPalette.fgMuted)
+                            Spacer()
+                            Button("View raw logs") {
+                                HapticFeedback.selection()
+                                showAllLogLines = true
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 1.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(isError ? PrimerPalette.bgDangerMuted.opacity(0.45) : Color.clear)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(PrimerPalette.fgAccent)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(PrimerPalette.canvasElevated)
+                        Divider().background(PrimerPalette.hairline)
+                    }
+
+                    ScrollViewReader { scrollProxy in
+                        ScrollView([.vertical, .horizontal]) {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(proc.lines) { entry in
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Text(verbatim: "\(entry.lineNumber)")
+                                            .font(ZitTypography.mono(11))
+                                            .foregroundStyle(PrimerPalette.fgSubtle)
+                                            .frame(width: 44, alignment: .trailing)
+
+                                        if showTimestamps, let ts = entry.timestamp {
+                                            Text(verbatim: ts)
+                                                .font(ZitTypography.mono(11))
+                                                .foregroundStyle(PrimerPalette.fgMuted)
+                                        }
+
+                                        Text(verbatim: entry.content)
+                                            .font(ZitTypography.mono(12, weight: entry.isSectionHeader ? .semibold : .regular))
+                                            .foregroundStyle(
+                                                entry.isError
+                                                    ? PrimerPalette.fgDanger
+                                                    : (entry.isWarning
+                                                        ? PrimerPalette.fgAttention
+                                                        : (entry.isSectionHeader ? PrimerPalette.fgAccent : PrimerPalette.fgDefault.opacity(0.92)))
+                                            )
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 1.5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(entry.isError ? PrimerPalette.bgDangerMuted.opacity(0.45) : Color.clear)
+                                    .id(entry.id)
+                                }
+                            }
+                            .padding(.vertical, 10)
+                        }
+                        .onAppear {
+                            if logSearchQuery.isEmpty, let errID = proc.firstErrorLineID {
+                                Task {
+                                    try? await Task.sleep(for: .milliseconds(80))
+                                    withAnimation(FluidMotion.snappy) {
+                                        scrollProxy.scrollTo(errID, anchor: .center)
+                                    }
+                                }
+                            }
                         }
                     }
-                    .padding(.vertical, 10)
                 }
             }
         }
@@ -2044,17 +2161,6 @@ struct WorkflowJobStepsAndLogsView: View {
             logsError = error.localizedDescription
         }
         isLoadingLogs = false
-    }
-
-    private static func stripLeadingISOTimestamp(_ line: String) -> String {
-        // GitHub raw logs start with e.g. `2026-11-30T21:14:05.1234567Z `
-        if line.utf8.count > 29,
-           let spaceIdx = line.firstIndex(of: " "),
-           line.distance(from: line.startIndex, to: spaceIdx) <= 32,
-           line.hasPrefix("20") {
-            return String(line[line.index(after: spaceIdx)...])
-        }
-        return line
     }
 }
 

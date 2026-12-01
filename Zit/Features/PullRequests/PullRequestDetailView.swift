@@ -27,6 +27,7 @@ struct PullRequestDetailView: View {
     @State private var checks: [GitHubCheckRun] = []
     @State private var timeline: [TimelineItem] = []
     @State private var diffFiles: [DiffFileItem] = []
+    @State private var knownReferences: [CrossReferenceTarget] = []
     @State private var checksExpanded: Bool = false
     @State private var isLoading: Bool = true
     @State private var errorMessage: String?
@@ -41,7 +42,7 @@ struct PullRequestDetailView: View {
             return explicit
         }
         guard !checks.isEmpty else { return nil }
-        let anyFailed = checks.contains { ["failure", "cancelled", "timed_out", "action_required"].contains(($0.conclusion ?? "").lowercased()) }
+        let anyFailed = checks.contains { ["failure", "cancelled", "timed_out", "action_required", "startup_failure"].contains(($0.conclusion ?? "").lowercased()) }
         if anyFailed { return .failing }
         let anyPending = checks.contains { $0.status.lowercased() != "completed" }
         if anyPending { return .pending }
@@ -116,11 +117,11 @@ struct PullRequestDetailView: View {
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(pr?.title ?? "#\(number)")
+                    Text(verbatim: pr?.title ?? "#\(number)")
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(PrimerPalette.fgDefault)
                         .lineLimit(1)
-                    Text("\(owner)/\(repo)")
+                    Text(verbatim: "\(owner)/\(repo)")
                         .font(.caption)
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
@@ -170,9 +171,9 @@ struct PullRequestDetailView: View {
                 onPostedTimelineItem: { newItem in
                     timeline.append(newItem)
                 },
-                onUpdatedMarkdown: { updatedBody in
+                onUpdatedComment: { updatedBody, updatedHTML in
                     if let targetID = req.editingTimelineItemID {
-                        updateCommentInTimeline(id: targetID, newMarkdown: updatedBody)
+                        updateCommentInTimeline(id: targetID, newMarkdown: updatedBody, newBodyHTML: updatedHTML)
                     }
                 }
             )
@@ -180,11 +181,11 @@ struct PullRequestDetailView: View {
         .sheet(isPresented: $showInfoSheet) {
             if let pr {
                 MetadataInspectorSheet(
-                    title: "Pull Request #\(pr.number)",
+                    title: "Pull Request #\(String(pr.number))",
                     labels: pr.labels,
                     author: pr.authorLogin,
                     createdAt: pr.createdAt,
-                    linkedTargetsTitle: "Linked Issues",
+                    linkedTargetsTitle: "Linked issues",
                     linkedTargets: pr.closingIssues,
                     onSelectTarget: { target in
                         showInfoSheet = false
@@ -222,7 +223,7 @@ struct PullRequestDetailView: View {
                     .frame(width: 22, height: 22)
                     .clipShape(.circle)
 
-                    Text("\(owner) / \(repo) #\(number)")
+                    Text(verbatim: "\(owner) / \(repo) #\(number)")
                         .font(.system(size: 15))
                         .foregroundStyle(PrimerPalette.fgMuted)
                 }
@@ -344,6 +345,7 @@ struct PullRequestDetailView: View {
                     repo: repo,
                     collapsible: true,
                     collapsedMaxHeight: 280,
+                    knownReferences: knownReferences,
                     onOpenRoute: { route in
                         navigationPath.append(route)
                     }
@@ -359,7 +361,7 @@ struct PullRequestDetailView: View {
             }
 
             NativeReactionBarView(
-                subjectNodeID: prData.id.contains("_") || prData.id.count > 12 ? prData.id : nil,
+                subjectNodeID: prData.nodeID,
                 reactions: reactionsBinding
             )
         }
@@ -551,7 +553,7 @@ struct PullRequestDetailView: View {
                 VStack(spacing: 6) {
                     ForEach(checks) { run in
                         Button {
-                            navigationPath.append(ZitRoute.repoActions(owner: owner, name: repo))
+                            Task { await openCheckRun(run) }
                         } label: {
                             HStack(spacing: 10) {
                                 checkRunStatusIcon(run)
@@ -581,52 +583,108 @@ struct PullRequestDetailView: View {
 
             Divider().background(PrimerPalette.hairline).padding(.leading, 45)
 
-            // Merge status row
+            // MergeBox status row (`GitHubUI.framework` `Localizable.strings` + `photo_10_22-33-50.jpg` parity)
+            let mergeSpec = Self.resolveMergeBoxStatus(
+                pr: pr,
+                rollup: rollup,
+                isAuthenticated: sessionStore.isAuthenticated
+            )
             HStack(alignment: .top, spacing: 12) {
-                let canMerge = pr.viewerCanMerge && sessionStore.isAuthenticated && pr.state == "OPEN" && rollup != .failing
-                Image(systemName: pr.state == "MERGED" ? "checkmark.circle.fill" : (canMerge ? "checkmark.circle.fill" : "xmark.circle.fill"))
+                Image(systemName: mergeSpec.iconName)
                     .font(.system(size: 18))
-                    .foregroundStyle(
-                        pr.state == "MERGED"
-                            ? PrimerPalette.fgDone
-                            : (canMerge ? PrimerPalette.fgOpen : PrimerPalette.fgDanger)
-                    )
+                    .foregroundStyle(mergeSpec.iconColor)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(
-                        pr.state == "MERGED"
-                            ? "Pull request merged"
-                            : (rollup == .failing ? "Checks failing" : "Ready to merge")
-                    )
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(PrimerPalette.fgDefault)
+                    Text(mergeSpec.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(PrimerPalette.fgDefault)
 
-                    if pr.state == "OPEN" {
-                        if pr.viewerCanMerge && sessionStore.isAuthenticated {
-                            Button {
-                                Task { await performMerge() }
-                            } label: {
-                                if isMerging {
-                                    ProgressView()
-                                } else {
-                                    Text("Squash and Merge")
-                                        .fontWeight(.semibold)
-                                }
+                    if let sub = mergeSpec.subtitle {
+                        Text(sub)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(PrimerPalette.fgMuted)
+                    }
+
+                    if mergeSpec.showMergeButton {
+                        Button {
+                            Task { await performMerge() }
+                        } label: {
+                            if isMerging {
+                                ProgressView()
+                            } else {
+                                Text("Squash and Merge")
+                                    .fontWeight(.semibold)
                             }
-                            .buttonStyle(.glassProminent)
-                            .tint(PrimerPalette.fgOpen)
-                        } else {
-                            Text("Only those with write access to this repository can merge pull requests")
-                                .font(.system(size: 14.5))
-                                .foregroundStyle(PrimerPalette.fgMuted)
                         }
+                        .buttonStyle(.glassProminent)
+                        .tint(PrimerPalette.fgOpen)
                     }
                 }
                 Spacer()
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
+        }
+    }
+
+    static func resolveMergeBoxStatus(
+        pr: GitHubPullRequestSummary,
+        rollup: ChecksStatusRowPill.State?,
+        isAuthenticated: Bool
+    ) -> (iconName: String, iconColor: Color, title: String, subtitle: String?, showMergeButton: Bool) {
+        let st = pr.state.uppercased()
+        if st == "MERGED" {
+            return ("checkmark.circle.fill", PrimerPalette.fgDone, "Merged pull request", nil, false)
+        }
+        if st == "CLOSED" {
+            return ("xmark.circle.fill", PrimerPalette.fgDanger, "Unable to merge", "This pull request is closed.", false)
+        }
+        if pr.isDraft {
+            return ("xmark.circle.fill", PrimerPalette.fgMuted, "Unable to merge", "Draft pull requests can not be merged.", false)
+        }
+        let mergeState = (pr.mergeableState ?? "").uppercased()
+        if mergeState == "DIRTY" || mergeState == "CONFLICTING" {
+            return ("xmark.circle.fill", PrimerPalette.fgDanger, "Unable to merge", "Conflicts must be resolved before merging.", false)
+        }
+        if (pr.reviewDecision ?? "").uppercased() == "CHANGES_REQUESTED" {
+            return ("xmark.circle.fill", PrimerPalette.fgDanger, "Merging is blocked", "Changes requested by reviewers.", false)
+        }
+        if rollup == .failing {
+            let sub = pr.viewerCanMerge
+                ? "Some checks did not pass."
+                : "Some checks did not pass."
+            return ("xmark.circle.fill", PrimerPalette.fgDanger, "Checks failing", sub, false)
+        }
+        if rollup == .pending {
+            return ("clock.fill", PrimerPalette.fgAttention, "Checks pending", "Waiting on checks to complete.", false)
+        }
+        if pr.viewerCanMerge && isAuthenticated {
+            return ("checkmark.circle.fill", PrimerPalette.fgOpen, "Ready to merge", nil, true)
+        }
+        return (
+            "xmark.circle.fill",
+            PrimerPalette.fgDanger,
+            "Ready to merge",
+            "Only those with write access to this repository can merge pull requests",
+            false
+        )
+    }
+
+    private func openCheckRun(_ run: GitHubCheckRun) async {
+        HapticFeedback.tap()
+        if let jobID = run.databaseID,
+           let job = await GitHubAPIClient.shared.fetchSingleWorkflowJob(owner: owner, name: repo, jobID: jobID) {
+            navigationPath.append(
+                ZitRoute.workflowJobLogs(
+                    owner: owner,
+                    name: repo,
+                    runTitle: run.workflowName ?? pr?.title ?? repo,
+                    job: job
+                )
+            )
+        } else {
+            navigationPath.append(ZitRoute.repoActions(owner: owner, name: repo))
         }
     }
 
@@ -665,6 +723,7 @@ struct PullRequestDetailView: View {
                     item: $timeline[idx],
                     repoOwner: owner,
                     repoName: repo,
+                    knownReferences: knownReferences,
                     onNavigate: { route in
                         navigationPath.append(route)
                     },
@@ -699,7 +758,7 @@ struct PullRequestDetailView: View {
         )
     }
 
-    private func updateCommentInTimeline(id: String, newMarkdown: String) {
+    private func updateCommentInTimeline(id: String, newMarkdown: String, newBodyHTML: String?) {
         guard let idx = timeline.firstIndex(where: { $0.id == id }) else { return }
         if case .comment(let cID, let dbID, let nodeID, let author, let avatar, let assoc, _, _, let createdAt, let reactions, let canUpdate, let canDelete) = timeline[idx].payload {
             timeline[idx] = TimelineItem(
@@ -712,7 +771,7 @@ struct PullRequestDetailView: View {
                     avatarURL: avatar,
                     association: assoc,
                     body: newMarkdown,
-                    bodyHTML: nil,
+                    bodyHTML: newBodyHTML,
                     createdAt: createdAt,
                     reactions: reactions,
                     viewerCanUpdate: canUpdate,
@@ -753,6 +812,41 @@ struct PullRequestDetailView: View {
             self.timeline = bundle.timeline
             self.diffFiles = bundle.files
             self.errorMessage = nil
+
+            var seedRefs = bundle.pr.closingIssues
+            var allTexts = [bundle.pr.bodyMarkdown]
+            for ev in bundle.timeline {
+                switch ev.payload {
+                case .crossReferenced(_, let srcRepo, let srcNum, let srcTitle, let isPR, let st, let isDr, _, _):
+                    let p = srcRepo.split(separator: "/").map(String.init)
+                    seedRefs.append(
+                        CrossReferenceTarget(
+                            repoOwner: p.first ?? owner,
+                            repoName: p.dropFirst().first ?? repo,
+                            number: srcNum,
+                            title: srcTitle,
+                            isPullRequest: isPR,
+                            state: st,
+                            stateReason: nil,
+                            isDraft: isDr
+                        )
+                    )
+                case .connectedReference(_, let target, _, _):
+                    seedRefs.append(target)
+                case .comment(_, _, _, _, _, _, let body, _, _, _, _, _):
+                    allTexts.append(body)
+                default:
+                    break
+                }
+            }
+            self.knownReferences = seedRefs
+            let hydrated = await GitHubAPIClient.shared.hydrateReferencedTargets(
+                in: allTexts,
+                defaultOwner: owner,
+                defaultRepo: repo,
+                existing: seedRefs
+            )
+            self.knownReferences = hydrated
             let kind: RecentActivityItem.Kind = bundle.pr.isDraft
                 ? .prDraft
                 : (bundle.pr.state == "MERGED" ? .prMerged : (bundle.pr.state == "CLOSED" ? .prClosed : .prOpen))
@@ -794,6 +888,7 @@ struct CrossReferenceCardRow: View {
     let target: CrossReferenceTarget
     let currentOwner: String
     let currentRepo: String
+    var compactTimelineStyle: Bool = false
 
     private var badgeSpec: (octicon: String, bg: Color) {
         let st = target.state.uppercased()
@@ -833,21 +928,25 @@ struct CrossReferenceCardRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(target.title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 15, weight: compactTimelineStyle ? .regular : .semibold))
                     .foregroundStyle(PrimerPalette.fgDefault)
-                    .lineLimit(2)
+                    .lineLimit(compactTimelineStyle ? 1 : 2)
                     .multilineTextAlignment(.leading)
 
-                Text(isSameRepo ? "#\(target.number)" : "\(target.repoFullName)#\(target.number)")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(PrimerPalette.fgMuted)
+                if !compactTimelineStyle || !isSameRepo {
+                    Text(verbatim: isSameRepo ? "#\(target.number)" : "\(target.repoFullName)#\(target.number)")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(PrimerPalette.fgMuted)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PrimerPalette.fgSubtle)
+            if !compactTimelineStyle {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PrimerPalette.fgSubtle)
+            }
         }
         .contentShape(.rect)
     }
@@ -858,6 +957,7 @@ struct TimelineEventRowView: View {
     @Binding var item: TimelineItem
     var repoOwner: String = ""
     var repoName: String = ""
+    var knownReferences: [CrossReferenceTarget] = []
     var onNavigate: ((ZitRoute) -> Void)? = nil
     var onQuoteReply: ((String) -> Void)? = nil
     var onEditComment: ((Int, String) -> Void)? = nil
@@ -976,6 +1076,7 @@ struct TimelineEventRowView: View {
                     bodyHTML: bodyHTML,
                     owner: repoOwner,
                     repo: repoName,
+                    knownReferences: knownReferences,
                     onOpenRoute: onNavigate
                 )
 
@@ -1013,7 +1114,7 @@ struct TimelineEventRowView: View {
             }
             .padding(.vertical, 4)
 
-        case .commit(let sha, let fullSHA, let message, _, let checkState, _):
+        case .commit(let sha, let fullSHA, let message, let authorAvatarURL, let checkState, _):
             Button {
                 if !repoOwner.isEmpty && !repoName.isEmpty {
                     onNavigate?(.repoCommitDetail(owner: repoOwner, name: repoName, sha: fullSHA ?? sha))
@@ -1023,26 +1124,32 @@ struct TimelineEventRowView: View {
                     OcticonView(name: "git-commit", size: 15)
                         .foregroundStyle(PrimerPalette.fgMuted)
 
+                    AsyncImage(url: authorAvatarURL) { phase in
+                        if case .success(let img) = phase {
+                            img.resizable().scaledToFill()
+                        } else {
+                            Circle().fill(PrimerPalette.canvasCard)
+                        }
+                    }
+                    .frame(width: 20, height: 20)
+                    .clipShape(.circle)
+
                     Text(message)
-                        .font(.system(size: 14.5))
+                        .font(ZitTypography.mono(13.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
                         .lineLimit(1)
                         .multilineTextAlignment(.leading)
 
                     Spacer(minLength: 6)
 
-                    Text(String(sha.prefix(7)))
-                        .font(ZitTypography.mono(12))
-                        .foregroundStyle(PrimerPalette.fgSubtle)
-
                     switch checkState {
                     case .passing:
                         Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(PrimerPalette.fgOpen)
                     case .failing:
                         Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(PrimerPalette.fgDanger)
                     case .pending:
                         Circle()
@@ -1127,7 +1234,8 @@ struct TimelineEventRowView: View {
                     CrossReferenceCardRow(
                         target: target,
                         currentOwner: repoOwner,
-                        currentRepo: repoName
+                        currentRepo: repoName,
+                        compactTimelineStyle: true
                     )
                     .padding(12)
                     .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1165,7 +1273,8 @@ struct TimelineEventRowView: View {
                     CrossReferenceCardRow(
                         target: target,
                         currentOwner: repoOwner,
-                        currentRepo: repoName
+                        currentRepo: repoName,
+                        compactTimelineStyle: true
                     )
                     .padding(12)
                     .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1398,7 +1507,7 @@ struct MetadataInspectorSheet: View {
                                         Text(target.title)
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(PrimerPalette.fgDefault)
-                                        Text("\(target.repoFullName)#\(target.number)")
+                                        Text(verbatim: "\(target.repoFullName)#\(target.number)")
                                             .font(.caption)
                                             .foregroundStyle(PrimerPalette.fgMuted)
                                     }

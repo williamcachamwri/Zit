@@ -113,7 +113,7 @@ struct DiscussionsListView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("\(d.repoOwner) / \(d.repoName) #\(d.number)")
+                    Text(verbatim: "\(d.repoOwner) / \(d.repoName) #\(d.number)")
                         .font(.system(size: 14.5))
                         .foregroundStyle(PrimerPalette.fgMuted)
                         .lineLimit(1)
@@ -279,7 +279,7 @@ struct DiscussionDetailView: View {
             .padding(.bottom, 16)
         }
         .background(PrimerPalette.canvasPrimary)
-        .navigationTitle("#\(discussion.number)")
+        .navigationTitle(Text(verbatim: "#\(discussion.number)"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {

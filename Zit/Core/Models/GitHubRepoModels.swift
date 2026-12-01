@@ -320,6 +320,175 @@ nonisolated struct WorkflowJobItem: Identifiable, Codable, Hashable, Sendable {
     let runnerName: String?
     let steps: [WorkflowStepItem]
     let htmlURL: URL?
+
+    static func formatDuration(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        let mins = seconds / 60
+        let secs = seconds % 60
+        if mins < 60 {
+            return secs > 0 ? "\(mins)m \(secs)s" : "\(mins)m"
+        }
+        let hrs = mins / 60
+        let remMins = mins % 60
+        return "\(hrs)h \(remMins)m"
+    }
+
+    var humanSubtitle: String {
+        let st = status.lowercased()
+        if st != "completed" {
+            return switch st {
+            case "in_progress": "In progress"
+            case "queued": "Queued"
+            case "waiting": "Waiting"
+            default: status.capitalized
+            }
+        }
+        let durText = durationSeconds.map(Self.formatDuration)
+        return switch (conclusion ?? "").lowercased() {
+        case "failure", "timed_out", "startup_failure", "action_required":
+            if let durText { "Failed after \(durText)" } else { "Failed" }
+        case "success":
+            if let durText { "Succeeded in \(durText)" } else { "Succeeded" }
+        case "cancelled":
+            if let durText { "Cancelled after \(durText)" } else { "Cancelled" }
+        case "skipped":
+            "Skipped"
+        default:
+            durText ?? "Completed"
+        }
+    }
+}
+
+nonisolated struct WorkflowLogLine: Identifiable, Hashable, Sendable {
+    let id: Int
+    let lineNumber: Int
+    let timestamp: String?
+    let content: String
+    let isError: Bool
+    let isWarning: Bool
+    let isSectionHeader: Bool
+}
+
+nonisolated enum WorkflowLogProcessor {
+    struct ProcessedLog: Sendable {
+        let lines: [WorkflowLogLine]
+        let totalLineCount: Int
+        let isTruncated: Bool
+        let firstErrorLineID: Int?
+    }
+
+    static func stripANSI(_ input: String) -> String {
+        guard input.contains("\u{001B}") else { return input }
+        return input.replacingOccurrences(
+            of: #"\u001B\[[0-9;?]*[a-zA-Z]"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    static func parseAllLines(_ raw: String) -> [WorkflowLogLine] {
+        guard !raw.isEmpty else { return [] }
+        let rawLines = raw.components(separatedBy: .newlines)
+        var parsed: [WorkflowLogLine] = []
+        parsed.reserveCapacity(rawLines.count)
+
+        for (idx, original) in rawLines.enumerated() {
+            if idx == rawLines.count - 1 && original.isEmpty { continue }
+            var working = stripANSI(original)
+            if working.hasPrefix("\u{FEFF}") {
+                working.removeFirst()
+            }
+            var ts: String? = nil
+            // Strip leading GitHub Actions ISO8601 timestamp (`2026-11-30T19:42:11.1234567Z `)
+            let bytes = working.utf8
+            if bytes.count > 29 {
+                let prefix35 = String(working.prefix(35))
+                if let spaceIdx = prefix35.firstIndex(of: " "),
+                   prefix35[..<spaceIdx].contains("T"),
+                   prefix35[..<spaceIdx].hasSuffix("Z") {
+                    let isoToken = String(prefix35[..<spaceIdx])
+                    if isoToken.count >= 20 {
+                        ts = String(isoToken.dropFirst(11).prefix(8)) // HH:mm:ss
+                        let afterSpace = working.index(working.startIndex, offsetBy: isoToken.count + 1)
+                        working = String(working[afterSpace...])
+                    }
+                }
+            }
+
+            let lower = working.lowercased()
+            let hasErrorMarker = lower.contains("##[error]")
+                || lower.hasPrefix("error:")
+                || lower.hasPrefix("fatal:")
+                || working.contains("FAIL ")
+                || working.contains("✗")
+                || working.contains("❌")
+            let hasWarningMarker = lower.contains("##[warning]") || lower.hasPrefix("warning:")
+            let isSection = lower.hasPrefix("##[group]") || working.hasPrefix("Run ")
+
+            working = working
+                .replacingOccurrences(of: "##[group]", with: "▸ ")
+                .replacingOccurrences(of: "##[endgroup]", with: "")
+                .replacingOccurrences(of: "##[error]", with: "Error: ")
+                .replacingOccurrences(of: "##[warning]", with: "Warning: ")
+                .replacingOccurrences(of: "##[command]", with: "$ ")
+
+            let lineNum = idx + 1
+            parsed.append(
+                WorkflowLogLine(
+                    id: lineNum,
+                    lineNumber: lineNum,
+                    timestamp: ts,
+                    content: working,
+                    isError: hasErrorMarker,
+                    isWarning: hasWarningMarker,
+                    isSectionHeader: isSection
+                )
+            )
+        }
+        return parsed
+    }
+
+    /// Preserves head setup lines, EVERY `##[error]` window (±5 lines), and the tail lines where build/test failures occur!
+    static func process(_ raw: String, limit: Int = 3500, showAll: Bool = false) -> ProcessedLog {
+        let all = parseAllLines(raw)
+        let firstErrorID = all.first(where: \.isError)?.id
+        guard !showAll, all.count > limit, limit >= 200 else {
+            return ProcessedLog(
+                lines: all,
+                totalLineCount: all.count,
+                isTruncated: false,
+                firstErrorLineID: firstErrorID
+            )
+        }
+
+        let headCount = min(400, limit / 6)
+        let tailCount = max(100, limit - headCount)
+        var keepIndices = Set<Int>()
+        for i in 0..<min(headCount, all.count) {
+            keepIndices.insert(i)
+        }
+        let tailStart = max(0, all.count - tailCount)
+        for i in tailStart..<all.count {
+            keepIndices.insert(i)
+        }
+        // Always preserve every error line and ±5 lines of surrounding context anywhere in the log!
+        for (idx, line) in all.enumerated() where line.isError {
+            let lo = max(0, idx - 5)
+            let hi = min(all.count - 1, idx + 5)
+            for c in lo...hi {
+                keepIndices.insert(c)
+            }
+        }
+
+        let sortedIndices = keepIndices.sorted()
+        let selected = sortedIndices.map { all[$0] }
+        return ProcessedLog(
+            lines: selected,
+            totalLineCount: all.count,
+            isTruncated: selected.count < all.count,
+            firstErrorLineID: firstErrorID
+        )
+    }
 }
 
 // MARK: - Explore `Activity` Feed Models (`FeedItemFragment` parity)
@@ -370,10 +539,10 @@ nonisolated struct GitHubActivityEvent: Identifiable, Hashable, Sendable {
     var reactions: [ReactionSummary] = []
 
     var openGraphImageURL: URL? {
-        if kind == .publishedRelease, let tag = releaseTag ?? release?.tagName, !tag.isEmpty {
-            return URL(string: "https://opengraph.githubassets.com/1/\(repoFullName)/releases/tag/\(tag)")
+        if let repoOG = repository?.openGraphImageURL {
+            return repoOG
         }
-        return repository?.openGraphImageURL
+        return URL(string: "https://opengraph.githubassets.com/1/\(repoFullName)")
     }
 
     var baseRefName: String? {
@@ -385,11 +554,11 @@ nonisolated struct GitHubActivityEvent: Identifiable, Hashable, Sendable {
     }
 
     var subjectNodeID: String? {
-        if let prID = pullRequest?.id, prID.contains("_") || prID.count > 12 {
-            return prID
+        if let prNode = pullRequest?.nodeID, !prNode.isEmpty, !prNode.contains("/") {
+            return prNode
         }
-        if let relID = release?.id, relID.contains("_") || relID.count > 12 {
-            return relID
+        if let relNode = release?.nodeID, !relNode.isEmpty, !relNode.contains("/") {
+            return relNode
         }
         return nil
     }

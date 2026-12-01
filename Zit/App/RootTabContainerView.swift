@@ -10,6 +10,23 @@ struct RootTabContainerView: View {
     @State private var explorePath = NavigationPath()
     @State private var copilotPath = NavigationPath()
     @State private var showDeepLinkedArcade = false
+    @State private var deepLinkedSheet: DeepLinkedSheet?
+
+    enum DeepLinkedSheet: Identifiable {
+        case favorites
+        case shortcuts
+        case createShortcut
+        case comment(owner: String, repo: String, number: Int, isPR: Bool)
+
+        var id: String {
+            switch self {
+            case .favorites: "favorites"
+            case .shortcuts: "shortcuts"
+            case .createShortcut: "createShortcut"
+            case .comment(let o, let r, let n, _): "comment-\(o)-\(r)-\(n)"
+            }
+        }
+    }
 
     enum TabID: Hashable {
         case home
@@ -38,6 +55,25 @@ struct RootTabContainerView: View {
         .animation(reduceMotion ? .none : FluidMotion.snappy, value: sessionStore.isAuthenticated)
         .fullScreenCover(isPresented: $showDeepLinkedArcade) {
             FlappyOctocatArcadeView()
+        }
+        .sheet(item: $deepLinkedSheet) { sheet in
+            switch sheet {
+            case .favorites:
+                FavoriteRepositoriesPickerSheet()
+            case .shortcuts:
+                HomeShortcutsPickerSheet()
+            case .createShortcut:
+                CreateShortcutSheetView { created in
+                    sessionStore.homeShortcuts.append(created)
+                }
+            case .comment(let owner, let repo, let number, let isPR):
+                NativeCommentComposerSheet(
+                    owner: owner,
+                    repo: repo,
+                    number: number,
+                    mode: .newIssueOrPRComment(isPullRequest: isPR)
+                )
+            }
         }
         .onOpenURL { url in
             handleIncomingURL(url)
@@ -86,7 +122,7 @@ struct RootTabContainerView: View {
                 }
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
     }
 
     private func handleIncomingURL(_ url: URL) {
@@ -164,6 +200,17 @@ struct RootTabContainerView: View {
         case "settings":
             homePath = NavigationPath()
             homePath.append(ZitRoute.settings)
+        case "favorites":
+            deepLinkedSheet = .favorites
+        case "shortcuts":
+            deepLinkedSheet = .shortcuts
+        case "create-shortcut":
+            deepLinkedSheet = .createShortcut
+        case "comment":
+            if comps.count >= 3, let num = Int(comps[2]) {
+                let isPR = comps.count >= 4 ? (comps[3].lowercased() == "pr") : true
+                deepLinkedSheet = .comment(owner: comps[0], repo: comps[1], number: num, isPR: isPR)
+            }
         default:
             break
         }
@@ -276,7 +323,6 @@ extension View {
                     SettingsAndSecurityView()
                 }
             }
-            .toolbar(.hidden, for: .tabBar)
         }
     }
 }

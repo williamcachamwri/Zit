@@ -20,6 +20,7 @@ struct GitHubMarkdownView: View {
     var collapseTrailingChevron: Bool = false
     var horizontalPadding: CGFloat = 0
     var baseRawURLString: String? = nil
+    var knownReferences: [CrossReferenceTarget] = []
     var onOpenRoute: ((ZitRoute) -> Void)? = nil
 
     @State private var isExpanded: Bool = false
@@ -47,6 +48,7 @@ struct GitHubMarkdownView: View {
                     repo: repo,
                     branch: branch,
                     horizontalPadding: horizontalPadding,
+                    knownReferences: knownReferences,
                     measuredHeight: $webContentHeight,
                     onOpenRoute: onOpenRoute
                 )
@@ -554,6 +556,7 @@ struct NativeGitHubReadmeWebView: View {
     let branch: String
     var directoryPath: String = ""
     var horizontalPadding: CGFloat = 16
+    var knownReferences: [CrossReferenceTarget] = []
     var measuredHeight: Binding<CGFloat>? = nil
     var onOpenRelativeFile: ((String) -> Void)? = nil
     var onOpenRoute: ((ZitRoute) -> Void)? = nil
@@ -574,6 +577,7 @@ struct NativeGitHubReadmeWebView: View {
                 branch: branch,
                 directoryPath: directoryPath,
                 horizontalPadding: Int(horizontalPadding),
+                knownReferences: knownReferences,
                 isDark: colorScheme == .dark
             ),
             owner: owner,
@@ -648,8 +652,35 @@ struct NativeGitHubReadmeWebView: View {
         branch: String,
         directoryPath: String,
         horizontalPadding: Int,
+        knownReferences: [CrossReferenceTarget] = [],
         isDark: Bool
     ) -> String {
+        var refMapDict: [String: [String: Any]] = [:]
+        for ref in knownReferences {
+            let rOwner = ref.repoOwner.isEmpty ? owner : ref.repoOwner
+            let rName = ref.repoName.isEmpty ? repo : ref.repoName
+            guard !rOwner.isEmpty, !rName.isEmpty else { continue }
+            let key = "\(rOwner.lowercased())/\(rName.lowercased())#\(ref.number)"
+            refMapDict[key] = [
+                "title": ref.title,
+                "isPR": ref.isPullRequest,
+                "state": ref.state.uppercased(),
+                "stateReason": (ref.stateReason ?? "").uppercased(),
+                "isDraft": ref.isDraft,
+                "owner": rOwner,
+                "repo": rName,
+                "number": ref.number,
+            ]
+        }
+        let knownRefsJSON: String = {
+            guard !refMapDict.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: refMapDict, options: [.withoutEscapingSlashes]),
+                  let str = String(data: data, encoding: .utf8) else {
+                return "{}"
+            }
+            return str.replacingOccurrences(of: "</", with: "<\\/")
+        }()
+        let defaultRepoLower = (!owner.isEmpty && !repo.isEmpty) ? "\(owner.lowercased())/\(repo.lowercased())" : ""
         let cleanDir = directoryPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let hasRepoContext = !owner.isEmpty && !repo.isEmpty
         let rawPrefix: String = if hasRepoContext {
@@ -849,6 +880,80 @@ struct NativeGitHubReadmeWebView: View {
           <main class="markdown-body" id="root">\(processed)</main>
           <script>
           (function() {
+            const knownRefs = \(knownRefsJSON);
+            const defaultRepoLower = "\(defaultRepoLower)";
+            const octicons = {
+              issueOpened: '<svg class="octicon octicon-issue-opened" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"></path><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z"></path></svg>',
+              issueClosed: '<svg class="octicon octicon-issue-closed" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l3.5-3.5Z"></path><path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0Zm-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0Z"></path></svg>',
+              prOpen: '<svg class="octicon octicon-git-pull-request" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z"></path></svg>',
+              prMerged: '<svg class="octicon octicon-git-merge" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0 0 .005V3.25Z"></path></svg>',
+              prClosed: '<svg class="octicon octicon-git-pull-request-closed" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 14a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM14 7.5a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm0-4.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z"></path></svg>',
+              prDraft: '<svg class="octicon octicon-git-pull-request-draft" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 14a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM14 7.5a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm0-4.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z"></path></svg>'
+            };
+
+            // Unfurl GitHub Issue & Pull Request references (`photo_9_22-33-50.jpg` & `photo_16_22-33-50.jpg` parity!)
+            document.querySelectorAll('a[href]').forEach((a) => {
+              if (a.querySelector('svg, img')) return;
+              const href = a.getAttribute('href') || '';
+              let parsedURL = null;
+              try { parsedURL = new URL(href); } catch (e) { return; }
+              const host = (parsedURL.hostname || '').toLowerCase();
+              if (host !== 'github.com' && host !== 'www.github.com') return;
+              const segs = parsedURL.pathname.split('/').filter(Boolean);
+              if (segs.length !== 4) return;
+              const refOwner = segs[0];
+              const refRepo = segs[1];
+              const urlKind = segs[2].toLowerCase();
+              const num = segs[3];
+              if ((urlKind !== 'issues' && urlKind !== 'pull') || !/^\\d+$/.test(num)) return;
+
+              const text = (a.textContent || '').trim();
+              const cleanText = text.endsWith('/') ? text.slice(0, -1) : text;
+              const cleanHref = href.endsWith('/') ? href.slice(0, -1) : href;
+              const isAutoRef = a.classList.contains('issue-link')
+                || a.hasAttribute('data-hovercard-type')
+                || /^([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)?#\\d+$/.test(text)
+                || cleanText === cleanHref;
+              if (!isAutoRef) return;
+
+              const key = `${refOwner.toLowerCase()}/${refRepo.toLowerCase()}#${num}`;
+              const meta = knownRefs[key];
+              const hoverType = (a.getAttribute('data-hovercard-type') || '').toLowerCase();
+              const isPR = meta ? !!meta.isPR : (hoverType === 'pull_request' || urlKind === 'pull');
+              const state = meta ? (meta.state || 'OPEN') : 'OPEN';
+              const isDraft = meta ? !!meta.isDraft : false;
+
+              let svgHTML = octicons.issueOpened;
+              if (isPR) {
+                if (state === 'MERGED') svgHTML = octicons.prMerged;
+                else if (state === 'CLOSED') svgHTML = octicons.prClosed;
+                else if (isDraft) svgHTML = octicons.prDraft;
+                else svgHTML = octicons.prOpen;
+              } else {
+                if (state === 'CLOSED') svgHTML = octicons.issueClosed;
+                else svgHTML = octicons.issueOpened;
+              }
+
+              a.classList.add('issue-link');
+              const sameRepo = defaultRepoLower && (`${refOwner.toLowerCase()}/${refRepo.toLowerCase()}` === defaultRepoLower);
+              const shorthand = sameRepo ? `#${num}` : `${refOwner}/${refRepo}#${num}`;
+
+              if (meta && meta.title) {
+                a.textContent = meta.title + ' ';
+                const numSpan = document.createElement('span');
+                numSpan.className = 'issue-shorthand';
+                numSpan.textContent = shorthand;
+                a.appendChild(numSpan);
+              } else if (text.startsWith('http')) {
+                a.textContent = shorthand;
+              }
+
+              const wrapper = document.createElement('span');
+              wrapper.className = 'reference';
+              wrapper.innerHTML = svgHTML;
+              a.parentNode.insertBefore(wrapper, a);
+              wrapper.appendChild(a);
+            });
             // Exact GitHubMarkdown.framework/markdown.js image workarounds
             document.querySelectorAll('source, img').forEach((node) => {
               ['srcset', 'src'].forEach((attrName) => {

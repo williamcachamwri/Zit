@@ -141,7 +141,7 @@ struct GlobalSearchView: View {
                             onSelectRoute(.issueDetail(owner: issue.repoOwner, repo: issue.repoName, number: issue.number))
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(issue.repoOwner)/\(issue.repoName) #\(issue.number)")
+                                Text(verbatim: "\(issue.repoOwner)/\(issue.repoName) #\(issue.number)")
                                     .font(.caption)
                                     .foregroundStyle(PrimerPalette.fgMuted)
                                 Text(issue.title)
@@ -160,7 +160,7 @@ struct GlobalSearchView: View {
                             onSelectRoute(.pullRequestDetail(owner: pr.repoOwner, repo: pr.repoName, number: pr.number))
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(pr.repoOwner)/\(pr.repoName) #\(pr.number)")
+                                Text(verbatim: "\(pr.repoOwner)/\(pr.repoName) #\(pr.number)")
                                     .font(.caption)
                                     .foregroundStyle(PrimerPalette.fgMuted)
                                 Text(pr.title)

@@ -753,7 +753,10 @@ actor GitHubAPIClient {
     private func fetchCommitCheckRollupState(owner: String, name: String, sha: String) async -> String? {
         if let data = try? await performREST(
             path: "/repos/\(owner)/\(name)/commits/\(sha)/check-runs",
-            queryItems: [URLQueryItem(name: "per_page", value: "25")]
+            queryItems: [
+                URLQueryItem(name: "filter", value: "latest"),
+                URLQueryItem(name: "per_page", value: "100"),
+            ]
         ),
         let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         let runs = root["check_runs"] as? [[String: Any]], !runs.isEmpty {
@@ -902,41 +905,65 @@ actor GitHubAPIClient {
         )
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let arr = root["jobs"] as? [[String: Any]] else { return [] }
-        return arr.compactMap { j in
-            guard let jid = j["id"] as? Int,
-                  let jName = j["name"] as? String else { return nil }
-            let start = RelativeTimeFormatter.parseISO8601(j["started_at"] as? String)
-            let end = RelativeTimeFormatter.parseISO8601(j["completed_at"] as? String)
-            let dur = (start != nil && end != nil) ? max(0, Int(end!.timeIntervalSince(start!))) : nil
-            let stepsRaw = (j["steps"] as? [[String: Any]]) ?? []
-            let steps: [WorkflowStepItem] = stepsRaw.compactMap { s in
-                guard let num = s["number"] as? Int,
-                      let sName = s["name"] as? String else { return nil }
-                let sStart = RelativeTimeFormatter.parseISO8601(s["started_at"] as? String)
-                let sEnd = RelativeTimeFormatter.parseISO8601(s["completed_at"] as? String)
-                let sDur = (sStart != nil && sEnd != nil) ? max(0, Int(sEnd!.timeIntervalSince(sStart!))) : nil
-                return WorkflowStepItem(
-                    number: num,
-                    name: sName,
-                    status: (s["status"] as? String) ?? "completed",
-                    conclusion: s["conclusion"] as? String,
-                    durationSeconds: sDur
-                )
-            }
-            return WorkflowJobItem(
-                id: jid,
-                runID: runID,
-                name: jName,
-                status: (j["status"] as? String) ?? "completed",
-                conclusion: j["conclusion"] as? String,
-                startedAt: start,
-                completedAt: end,
-                durationSeconds: dur,
-                runnerName: Self.nonEmpty(j["runner_name"] as? String),
-                steps: steps,
-                htmlURL: (j["html_url"] as? String).flatMap(URL.init(string:))
+        return arr.compactMap { Self.parseRESTWorkflowJob($0, fallbackRunID: runID) }
+    }
+
+    func fetchSingleWorkflowJob(owner: String, name: String, jobID: Int) async -> WorkflowJobItem? {
+        guard let data = try? await performREST(
+            path: "/repos/\(owner)/\(name)/actions/jobs/\(jobID)",
+            bypassCache: true
+        ),
+        let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return Self.parseRESTWorkflowJob(dict, fallbackRunID: (dict["run_id"] as? Int) ?? 0)
+    }
+
+    func fetchWorkflowRunArtifactsCount(owner: String, name: String, runID: Int) async -> Int {
+        guard let data = try? await performREST(
+            path: "/repos/\(owner)/\(name)/actions/runs/\(runID)/artifacts",
+            queryItems: [URLQueryItem(name: "per_page", value: "1")]
+        ),
+        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return 0
+        }
+        return (root["total_count"] as? Int) ?? ((root["artifacts"] as? [[String: Any]])?.count ?? 0)
+    }
+
+    nonisolated private static func parseRESTWorkflowJob(_ j: [String: Any], fallbackRunID: Int) -> WorkflowJobItem? {
+        guard let jid = j["id"] as? Int,
+              let jName = j["name"] as? String else { return nil }
+        let start = RelativeTimeFormatter.parseISO8601(j["started_at"] as? String)
+        let end = RelativeTimeFormatter.parseISO8601(j["completed_at"] as? String)
+        let dur = (start != nil && end != nil) ? max(0, Int(end!.timeIntervalSince(start!))) : nil
+        let stepsRaw = (j["steps"] as? [[String: Any]]) ?? []
+        let steps: [WorkflowStepItem] = stepsRaw.compactMap { s in
+            guard let num = s["number"] as? Int,
+                  let sName = s["name"] as? String else { return nil }
+            let sStart = RelativeTimeFormatter.parseISO8601(s["started_at"] as? String)
+            let sEnd = RelativeTimeFormatter.parseISO8601(s["completed_at"] as? String)
+            let sDur = (sStart != nil && sEnd != nil) ? max(0, Int(sEnd!.timeIntervalSince(sStart!))) : nil
+            return WorkflowStepItem(
+                number: num,
+                name: sName,
+                status: (s["status"] as? String) ?? "completed",
+                conclusion: s["conclusion"] as? String,
+                durationSeconds: sDur
             )
         }
+        return WorkflowJobItem(
+            id: jid,
+            runID: (j["run_id"] as? Int) ?? fallbackRunID,
+            name: jName,
+            status: (j["status"] as? String) ?? "completed",
+            conclusion: j["conclusion"] as? String,
+            startedAt: start,
+            completedAt: end,
+            durationSeconds: dur,
+            runnerName: Self.nonEmpty(j["runner_name"] as? String),
+            steps: steps,
+            htmlURL: (j["html_url"] as? String).flatMap(URL.init(string:))
+        )
     }
 
     func fetchWorkflowJobLogs(owner: String, name: String, jobID: Int) async throws -> String {
@@ -1286,19 +1313,31 @@ actor GitHubAPIClient {
     }
 
     func fetchAwesomeLists(bypassCache: Bool = false) async throws -> [GitHubRepository] {
-        let data = try await performREST(
-            path: "/search/repositories",
-            queryItems: [
-                URLQueryItem(name: "q", value: "topic:awesome stars:>5000"),
-                URLQueryItem(name: "sort", value: "stars"),
-                URLQueryItem(name: "order", value: "desc"),
-                URLQueryItem(name: "per_page", value: "25"),
-            ],
-            bypassCache: bypassCache
-        )
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = root["items"] as? [[String: Any]] else { return [] }
-        var repos = items.compactMap(Self.parseRESTRepo)
+        var repos: [GitHubRepository] = []
+        if authToken != nil,
+           let gql = try? await performGraphQL(
+               query: GitHubGraphQLCatalog.searchRepositoriesFeedQuery,
+               variables: ["query": "topic:awesome stars:>5000 sort:stars-desc", "first": 25]
+           ),
+           let nodes = ((gql["search"] as? [String: Any])?["nodes"] as? [[String: Any]]) {
+            repos = nodes.compactMap(Self.parseGraphQLRepo)
+        }
+        if repos.isEmpty {
+            let data = try await performREST(
+                path: "/search/repositories",
+                queryItems: [
+                    URLQueryItem(name: "q", value: "topic:awesome stars:>5000"),
+                    URLQueryItem(name: "sort", value: "stars"),
+                    URLQueryItem(name: "order", value: "desc"),
+                    URLQueryItem(name: "per_page", value: "25"),
+                ],
+                bypassCache: bypassCache
+            )
+            if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let items = root["items"] as? [[String: Any]] {
+                repos = items.compactMap(Self.parseRESTRepo)
+            }
+        }
         await withTaskGroup(of: (String, Int?).self) { group in
             for r in repos.prefix(8) {
                 group.addTask {
@@ -1513,12 +1552,16 @@ actor GitHubAPIClient {
             case "ReleaseEvent":
                 if let relDict = payload["release"] as? [String: Any],
                    let parsedRel = Self.parseRESTRelease(relDict, defaultIsLatest: true) {
-                    let cleanAuthor = parsedRel.authorLogin.replacingOccurrences(of: "[bot]", with: "")
+                    let isBotPublisher = parsedRel.authorLogin.lowercased().contains("[bot]")
+                        || parsedRel.authorLogin.lowercased() == "github-actions"
+                    let cleanAuthor = isBotPublisher
+                        ? "\(rOwner)/\(rName)"
+                        : parsedRel.authorLogin
                     events.append(
                         GitHubActivityEvent(
                             id: "recv-\(id)",
                             kind: .publishedRelease,
-                            actorLogin: cleanAuthor.isEmpty ? rOwner : cleanAuthor,
+                            actorLogin: cleanAuthor.isEmpty ? "\(rOwner)/\(rName)" : cleanAuthor,
                             actorAvatarURL: parsedRel.authorAvatarURL ?? avatar ?? URL(string: "https://github.com/\(rOwner).png?size=96"),
                             repoOwner: rOwner,
                             repoName: rName,
@@ -1623,7 +1666,7 @@ actor GitHubAPIClient {
                 detailBodyHTML: pr.bodyHTML,
                 releaseTag: nil,
                 targetNumber: pr.number,
-                createdAt: pr.updatedAt ?? pr.createdAt,
+                createdAt: pr.mergedAt ?? pr.updatedAt ?? pr.createdAt,
                 pullRequest: pr,
                 reactions: pr.reactions
             )
@@ -1631,8 +1674,58 @@ actor GitHubAPIClient {
     }
 
     private func fetchStarredAndAffiliatedReleasesFeed(login: String, bypassCache: Bool) async -> [GitHubActivityEvent] {
-        let starred = (try? await fetchStarredRepositories(login: login, perPage: 12, bypassCache: bypassCache)) ?? []
-        let affiliated = (try? await fetchUserRepositories(login: login, typeFilter: "affiliated", perPage: 8, bypassCache: bypassCache)) ?? []
+        // Fast, complete GraphQL path: checks up to 50 starred + 25 top repos in ONE request with `openGraphImageUrl`, `descriptionHTML`, & `reactionGroups`!
+        if authToken != nil,
+           let gql = try? await performGraphQL(query: GitHubGraphQLCatalog.viewerFeedReleasesQuery),
+           let viewer = gql["viewer"] as? [String: Any] {
+            let starredNodes = ((viewer["starredRepositories"] as? [String: Any])?["nodes"] as? [[String: Any]]) ?? []
+            let topNodes = ((viewer["topRepositories"] as? [String: Any])?["nodes"] as? [[String: Any]]) ?? []
+            var seenRepos = Set<String>()
+            var gqlReleaseEvents: [GitHubActivityEvent] = []
+
+            for node in (starredNodes + topNodes) {
+                guard let repo = Self.parseGraphQLRepo(node),
+                      seenRepos.insert(repo.fullName.lowercased()).inserted,
+                      let latest = repo.latestRelease,
+                      !latest.isDraft,
+                      let pubDate = latest.publishedAt,
+                      Date.now.timeIntervalSince(pubDate) < 86400 * 60 else {
+                    continue
+                }
+                let isBotPublisher = latest.authorLogin.lowercased().contains("[bot]")
+                    || latest.authorLogin.lowercased() == "github-actions"
+                let displayActor = isBotPublisher
+                    ? repo.fullName
+                    : (latest.authorLogin.isEmpty ? repo.fullName : latest.authorLogin)
+
+                gqlReleaseEvents.append(
+                    GitHubActivityEvent(
+                        id: "feed-rel-\(repo.fullName)-\(latest.tagName)",
+                        kind: .publishedRelease,
+                        actorLogin: displayActor,
+                        actorAvatarURL: latest.authorAvatarURL ?? repo.ownerAvatarURL,
+                        repoOwner: repo.ownerLogin,
+                        repoName: repo.name,
+                        actionHeadline: "published a release",
+                        detailTitle: latest.name,
+                        detailBody: latest.bodyMarkdown,
+                        detailBodyHTML: latest.bodyHTML,
+                        releaseTag: latest.tagName,
+                        targetNumber: nil,
+                        createdAt: pubDate,
+                        repository: repo,
+                        release: latest,
+                        reactions: latest.reactions
+                    )
+                )
+            }
+            if !gqlReleaseEvents.isEmpty {
+                return gqlReleaseEvents
+            }
+        }
+
+        let starred = (try? await fetchStarredRepositories(login: login, perPage: 30, bypassCache: bypassCache)) ?? []
+        let affiliated = (try? await fetchUserRepositories(login: login, typeFilter: "affiliated", perPage: 15, bypassCache: bypassCache)) ?? []
         var seen = Set<String>()
         var watchRepos: [GitHubRepository] = []
         for r in (starred + affiliated) {
@@ -1643,19 +1736,22 @@ actor GitHubAPIClient {
 
         var releaseEvents: [GitHubActivityEvent] = []
         await withTaskGroup(of: GitHubActivityEvent?.self) { group in
-            for repo in watchRepos.prefix(10) {
+            for repo in watchRepos.prefix(20) {
                 group.addTask {
                     guard let rels = try? await self.fetchRepoReleases(owner: repo.ownerLogin, name: repo.name, perPage: 1, bypassCache: bypassCache),
                           let latest = rels.first,
+                          !latest.isDraft,
                           let pubDate = latest.publishedAt,
-                          Date.now.timeIntervalSince(pubDate) < 86400 * 45 else {
+                          Date.now.timeIntervalSince(pubDate) < 86400 * 60 else {
                         return nil
                     }
-                    let cleanRelAuthor = latest.authorLogin.replacingOccurrences(of: "[bot]", with: "")
+                    let isBotPublisher = latest.authorLogin.lowercased().contains("[bot]")
+                        || latest.authorLogin.lowercased() == "github-actions"
+                    let cleanRelAuthor = isBotPublisher ? repo.fullName : latest.authorLogin
                     return GitHubActivityEvent(
                         id: "feed-rel-\(repo.fullName)-\(latest.tagName)",
                         kind: .publishedRelease,
-                        actorLogin: cleanRelAuthor.isEmpty ? repo.ownerLogin : cleanRelAuthor,
+                        actorLogin: cleanRelAuthor.isEmpty ? repo.fullName : cleanRelAuthor,
                         actorAvatarURL: latest.authorAvatarURL ?? repo.ownerAvatarURL,
                         repoOwner: repo.ownerLogin,
                         repoName: repo.name,
@@ -1680,7 +1776,7 @@ actor GitHubAPIClient {
     }
 
     private func fetchRecommendedRepositoriesForViewer(login: String, bypassCache: Bool) async -> [GitHubActivityEvent] {
-        let starred = (try? await fetchStarredRepositories(login: login, perPage: 25, bypassCache: bypassCache)) ?? []
+        let starred = (try? await fetchStarredRepositories(login: login, perPage: 30, bypassCache: bypassCache)) ?? []
         let starredNames = Set(starred.map { $0.fullName.lowercased() })
         var langCounts: [String: Int] = [:]
         for r in starred {
@@ -1696,24 +1792,37 @@ actor GitHubAPIClient {
         df.dateFormat = "yyyy-MM-dd"
         let q = "language:\"\(topLang)\" stars:>2500 pushed:>\(df.string(from: cutoff))"
 
-        guard let data = try? await performREST(
-            path: "/search/repositories",
-            queryItems: [
-                URLQueryItem(name: "q", value: q),
-                URLQueryItem(name: "sort", value: "stars"),
-                URLQueryItem(name: "order", value: "desc"),
-                URLQueryItem(name: "per_page", value: "12"),
-            ],
-            bypassCache: bypassCache
-        ),
-        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let items = root["items"] as? [[String: Any]] else {
-            return []
+        var candidates: [GitHubRepository] = []
+        if authToken != nil,
+           let gql = try? await performGraphQL(
+               query: GitHubGraphQLCatalog.searchRepositoriesFeedQuery,
+               variables: ["query": "\(q) sort:stars-desc", "first": 16]
+           ),
+           let nodes = ((gql["search"] as? [String: Any])?["nodes"] as? [[String: Any]]) {
+            candidates = nodes
+                .compactMap(Self.parseGraphQLRepo)
+                .filter { !$0.viewerHasStarred && $0.ownerLogin.caseInsensitiveCompare(login) != .orderedSame && !starredNames.contains($0.fullName.lowercased()) }
         }
 
-        var candidates = items
-            .compactMap(Self.parseRESTRepo)
-            .filter { $0.ownerLogin.caseInsensitiveCompare(login) != .orderedSame && !starredNames.contains($0.fullName.lowercased()) }
+        if candidates.isEmpty {
+            guard let data = try? await performREST(
+                path: "/search/repositories",
+                queryItems: [
+                    URLQueryItem(name: "q", value: q),
+                    URLQueryItem(name: "sort", value: "stars"),
+                    URLQueryItem(name: "order", value: "desc"),
+                    URLQueryItem(name: "per_page", value: "12"),
+                ],
+                bypassCache: bypassCache
+            ),
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let items = root["items"] as? [[String: Any]] else {
+                return []
+            }
+            candidates = items
+                .compactMap(Self.parseRESTRepo)
+                .filter { $0.ownerLogin.caseInsensitiveCompare(login) != .orderedSame && !starredNames.contains($0.fullName.lowercased()) }
+        }
         candidates = Array(candidates.prefix(5))
 
         await withTaskGroup(of: (String, Int?).self) { group in
@@ -1882,7 +1991,14 @@ actor GitHubAPIClient {
 
             var checkRuns: [GitHubCheckRun] = []
             if !headSHA.isEmpty,
-               let checksData = try? await performREST(path: "/repos/\(owner)/\(name)/commits/\(headSHA)/check-runs", bypassCache: bypassCache),
+               let checksData = try? await performREST(
+                   path: "/repos/\(owner)/\(name)/commits/\(headSHA)/check-runs",
+                   queryItems: [
+                       URLQueryItem(name: "filter", value: "latest"),
+                       URLQueryItem(name: "per_page", value: "100"),
+                   ],
+                   bypassCache: bypassCache
+               ),
                let checksRoot = try? JSONSerialization.jsonObject(with: checksData) as? [String: Any],
                let runs = checksRoot["check_runs"] as? [[String: Any]] {
                 checkRuns = runs.compactMap(Self.parseCheckRun)
@@ -1920,7 +2036,14 @@ actor GitHubAPIClient {
         let headSHA = ((dict["head"] as? [String: Any])?["sha"] as? String) ?? ""
         var checkRuns: [GitHubCheckRun] = []
         if !headSHA.isEmpty,
-           let checksData = try? await performREST(path: "/repos/\(owner)/\(name)/commits/\(headSHA)/check-runs", bypassCache: bypassCache),
+           let checksData = try? await performREST(
+               path: "/repos/\(owner)/\(name)/commits/\(headSHA)/check-runs",
+               queryItems: [
+                   URLQueryItem(name: "filter", value: "latest"),
+                   URLQueryItem(name: "per_page", value: "100"),
+               ],
+               bypassCache: bypassCache
+           ),
            let checksRoot = try? JSONSerialization.jsonObject(with: checksData) as? [String: Any],
            let runs = checksRoot["check_runs"] as? [[String: Any]] {
             checkRuns = runs.compactMap(Self.parseCheckRun)
@@ -2124,6 +2247,99 @@ actor GitHubAPIClient {
             let isOpen = ((item["state"] as? String) ?? "open").lowercased() == "open"
             return (num, title, isPR, isOpen)
         }
+    }
+
+    /// Extracts `#123`, `owner/repo#123`, and `github.com/owner/repo/(issues|pull)/123` references from Markdown/HTML
+    /// and hydrates their title, state, and PR/Issue kind so inline Markdown unfurls match `GitHubMarkdown.framework` 100%!
+    func hydrateReferencedTargets(
+        in texts: [String],
+        defaultOwner: String,
+        defaultRepo: String,
+        existing: [CrossReferenceTarget] = []
+    ) async -> [CrossReferenceTarget] {
+        var knownMap: [String: CrossReferenceTarget] = [:]
+        for t in existing {
+            let o = t.repoOwner.isEmpty ? defaultOwner : t.repoOwner
+            let r = t.repoName.isEmpty ? defaultRepo : t.repoName
+            knownMap["\(o.lowercased())/\(r.lowercased())#\(t.number)"] = t
+        }
+
+        var toFetch: [(owner: String, repo: String, number: Int)] = []
+        var seenKeys = Set(knownMap.keys)
+        let combined = texts.joined(separator: "\n")
+        let ns = combined as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        if let urlRx = try? NSRegularExpression(pattern: #"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:issues|pull)/(\d+)"#) {
+            for m in urlRx.matches(in: combined, range: fullRange) where m.numberOfRanges >= 4 {
+                let o = ns.substring(with: m.range(at: 1))
+                let r = ns.substring(with: m.range(at: 2))
+                if let n = Int(ns.substring(with: m.range(at: 3))) {
+                    let k = "\(o.lowercased())/\(r.lowercased())#\(n)"
+                    if seenKeys.insert(k).inserted {
+                        toFetch.append((o, r, n))
+                    }
+                }
+            }
+        }
+
+        if let crossRx = try? NSRegularExpression(pattern: #"(?<![/\w])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)\b"#) {
+            for m in crossRx.matches(in: combined, range: fullRange) where m.numberOfRanges >= 4 {
+                let o = ns.substring(with: m.range(at: 1))
+                let r = ns.substring(with: m.range(at: 2))
+                if let n = Int(ns.substring(with: m.range(at: 3))) {
+                    let k = "\(o.lowercased())/\(r.lowercased())#\(n)"
+                    if seenKeys.insert(k).inserted {
+                        toFetch.append((o, r, n))
+                    }
+                }
+            }
+        }
+
+        if !defaultOwner.isEmpty, !defaultRepo.isEmpty,
+           let shortRx = try? NSRegularExpression(pattern: #"(?<![/\w&])#(\d+)\b"#) {
+            for m in shortRx.matches(in: combined, range: fullRange) where m.numberOfRanges >= 2 {
+                if let n = Int(ns.substring(with: m.range(at: 1))) {
+                    let k = "\(defaultOwner.lowercased())/\(defaultRepo.lowercased())#\(n)"
+                    if seenKeys.insert(k).inserted {
+                        toFetch.append((defaultOwner, defaultRepo, n))
+                    }
+                }
+            }
+        }
+
+        let batch = Array(toFetch.prefix(8))
+        await withTaskGroup(of: CrossReferenceTarget?.self) { group in
+            for req in batch {
+                group.addTask {
+                    guard let data = try? await self.performREST(path: "/repos/\(req.owner)/\(req.repo)/issues/\(req.number)"),
+                          let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let title = d["title"] as? String else {
+                        return nil
+                    }
+                    let isPR = d["pull_request"] != nil
+                    let prMeta = d["pull_request"] as? [String: Any]
+                    let isMerged = prMeta?["merged_at"] is String
+                    let rawState = ((d["state"] as? String) ?? "open").uppercased()
+                    return CrossReferenceTarget(
+                        repoOwner: req.owner,
+                        repoName: req.repo,
+                        number: req.number,
+                        title: title,
+                        isPullRequest: isPR,
+                        state: isMerged ? "MERGED" : rawState,
+                        stateReason: d["state_reason"] as? String,
+                        isDraft: (d["draft"] as? Bool) ?? false
+                    )
+                }
+            }
+            for await target in group {
+                if let target {
+                    knownMap["\(target.repoOwner.lowercased())/\(target.repoName.lowercased())#\(target.number)"] = target
+                }
+            }
+        }
+        return Array(knownMap.values)
     }
 
     func mergePullRequest(owner: String, name: String, number: Int, method: String = "squash") async throws {
@@ -2645,13 +2861,14 @@ actor GitHubAPIClient {
         let latestRel: RepositoryRelease? = firstReleaseNode.flatMap { relNode in
             guard let tag = relNode["tagName"] as? String else { return nil }
             let relAuthor = relNode["author"] as? [String: Any]
+            let relReactionGroups = (relNode["reactionGroups"] as? [[String: Any]]) ?? []
             return RepositoryRelease(
                 id: (relNode["id"] as? String) ?? tag,
                 nodeID: relNode["id"] as? String,
                 tagName: tag,
                 name: nonEmpty(relNode["name"] as? String) ?? tag,
                 bodyMarkdown: (relNode["description"] as? String) ?? "",
-                bodyHTML: nil,
+                bodyHTML: nonEmpty(relNode["descriptionHTML"] as? String),
                 authorLogin: (relAuthor?["login"] as? String) ?? ownerLogin,
                 authorAvatarURL: (relAuthor?["avatarUrl"] as? String).flatMap(URL.init(string:)),
                 publishedAt: RelativeTimeFormatter.parseISO8601(relNode["publishedAt"] as? String),
@@ -2659,7 +2876,8 @@ actor GitHubAPIClient {
                 isDraft: (relNode["isDraft"] as? Bool) ?? false,
                 isLatest: (relNode["isLatest"] as? Bool) ?? true,
                 assets: [],
-                htmlURL: (relNode["url"] as? String).flatMap(URL.init(string:))
+                htmlURL: (relNode["url"] as? String).flatMap(URL.init(string:)),
+                reactions: parseGraphQLReactionGroups(relReactionGroups)
             )
         }
         let licInfo = n["licenseInfo"] as? [String: Any]
@@ -2668,7 +2886,10 @@ actor GitHubAPIClient {
         let viewerPerm = ((n["viewerPermission"] as? String) ?? "").uppercased()
         let canPush = ["ADMIN", "MAINTAIN", "WRITE"].contains(viewerPerm)
         let existingForkNodes = ((n["forks"] as? [String: Any])?["nodes"] as? [[String: Any]]) ?? []
-        let existingForkFull = existingForkNodes.first?["nameWithOwner"] as? String
+        let parentDict = n["parent"] as? [String: Any]
+        let parentForkNodes = ((parentDict?["forks"] as? [String: Any])?["nodes"] as? [[String: Any]]) ?? []
+        let existingForkFull = (existingForkNodes.first?["nameWithOwner"] as? String)
+            ?? (parentForkNodes.first?["nameWithOwner"] as? String)
 
         return GitHubRepository(
             nodeID: n["id"] as? String,
@@ -2778,6 +2999,7 @@ actor GitHubAPIClient {
         let commitsCount = (commitsDict?["totalCount"] as? Int) ?? 1
         let lastCommitNode = ((commitsDict?["nodes"] as? [[String: Any]]) ?? []).last
         let rollupStateRaw = (((lastCommitNode?["commit"] as? [String: Any])?["statusCheckRollup"] as? [String: Any])?["state"] as? String)
+        let reactionGroups = (n["reactionGroups"] as? [[String: Any]]) ?? []
 
         return GitHubPullRequestSummary(
             nodeID: n["id"] as? String,
@@ -2794,6 +3016,7 @@ actor GitHubAPIClient {
             authorAvatarURL: (author?["avatarUrl"] as? String).flatMap(URL.init(string:)),
             authorAssociation: (n["authorAssociation"] as? String) ?? "NONE",
             bodyMarkdown: (n["body"] as? String) ?? "",
+            bodyHTML: nonEmpty(n["bodyHTML"] as? String),
             baseRefName: (n["baseRefName"] as? String) ?? "main",
             headRefName: (n["headRefName"] as? String) ?? "head",
             headOwnerLogin: ((n["headRepositoryOwner"] as? [String: Any])?["login"] as? String),
@@ -2809,7 +3032,8 @@ actor GitHubAPIClient {
             viewerCanMerge: false,
             createdAt: RelativeTimeFormatter.parseISO8601(n["createdAt"] as? String),
             updatedAt: RelativeTimeFormatter.parseISO8601(n["updatedAt"] as? String),
-            reactions: []
+            mergedAt: RelativeTimeFormatter.parseISO8601(n["mergedAt"] as? String),
+            reactions: parseGraphQLReactionGroups(reactionGroups)
         )
     }
 

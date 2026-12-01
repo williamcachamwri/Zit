@@ -225,8 +225,12 @@ struct ExploreActivityCard: View {
                 Spacer()
             } else {
                 Button {
-                    let cleanLogin = event.actorLogin.replacingOccurrences(of: "[bot]", with: "")
-                    navigationPath.append(ZitRoute.profile(login: cleanLogin))
+                    if event.actorLogin.contains("/") {
+                        navigationPath.append(ZitRoute.repositoryDetail(owner: event.repoOwner, name: event.repoName))
+                    } else {
+                        let cleanLogin = event.actorLogin.replacingOccurrences(of: "[bot]", with: "")
+                        navigationPath.append(ZitRoute.profile(login: cleanLogin))
+                    }
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
                         AsyncImage(url: event.actorAvatarURL) { phase in
@@ -246,7 +250,15 @@ struct ExploreActivityCard: View {
                 }
                 .buttonStyle(.plain)
 
-                Text(Self.actorHeadlineAttributed(actor: event.actorLogin, headline: event.actionHeadline))
+                Text(
+                    Self.actorHeadlineAttributed(
+                        actor: event.actorLogin,
+                        headline: event.actionHeadline,
+                        targetRepoDisplay: (event.kind == .mergedPR || event.kind == .openedPR)
+                            ? "\(event.repoOwner) / \(event.repoName)"
+                            : nil
+                    )
+                )
                     .font(.system(size: 15))
                     .lineLimit(2)
 
@@ -390,7 +402,10 @@ struct ExploreActivityCard: View {
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 10) {
-                    repoOwnerHeaderRow(avatarURL: URL(string: "https://github.com/\(event.repoOwner).png?size=96"))
+                    repoOwnerHeaderRow(
+                        avatarURL: event.pullRequest?.repoOwnerAvatarURL ?? URL(string: "https://github.com/\(event.repoOwner).png?size=96"),
+                        isOrganization: event.pullRequest?.repoIsOrganization ?? false
+                    )
 
                     if let title = event.detailTitle {
                         Text(title)
@@ -623,13 +638,26 @@ struct ExploreActivityCard: View {
         }
     }
 
-    private static func actorHeadlineAttributed(actor: String, headline: String) -> AttributedString {
+    static func actorHeadlineAttributed(
+        actor: String,
+        headline: String,
+        targetRepoDisplay: String? = nil
+    ) -> AttributedString {
         var out = AttributedString(actor)
         out.inlinePresentationIntent = .stronglyEmphasized
         out.foregroundColor = PrimerPalette.fgDefault
-        var tail = AttributedString(" \(headline)")
-        tail.foregroundColor = PrimerPalette.fgMuted
-        out.append(tail)
+        var mid = AttributedString(" \(headline)")
+        mid.foregroundColor = PrimerPalette.fgMuted
+        out.append(mid)
+        if let targetRepoDisplay, !targetRepoDisplay.isEmpty {
+            var space = AttributedString(" ")
+            space.foregroundColor = PrimerPalette.fgMuted
+            out.append(space)
+            var repoAttr = AttributedString(targetRepoDisplay)
+            repoAttr.inlinePresentationIntent = .stronglyEmphasized
+            repoAttr.foregroundColor = PrimerPalette.fgDefault
+            out.append(repoAttr)
+        }
         return out
     }
 }

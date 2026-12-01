@@ -111,12 +111,14 @@ nonisolated enum GitHubGraphQLCatalog {
             tagName
             name
             description
+            descriptionHTML
             publishedAt
             isPrerelease
             isDraft
             isLatest
             url
             author { login avatarUrl(size: 96) }
+            reactionGroups { content viewerHasReacted reactors { totalCount } }
           }
         }
         isPrivate
@@ -135,7 +137,14 @@ nonisolated enum GitHubGraphQLCatalog {
         openGraphImageUrl
         updatedAt
         licenseInfo { spdxId name }
-        parent { nameWithOwner }
+        parent {
+          nameWithOwner
+          forks(first: 1, affiliations: [OWNER]) {
+            nodes {
+              nameWithOwner
+            }
+          }
+        }
         primaryLanguage { name color }
         owner { __typename login avatarUrl(size: 128) }
         defaultBranchRef {
@@ -163,8 +172,10 @@ nonisolated enum GitHubGraphQLCatalog {
             state
             isDraft
             body
+            bodyHTML
             createdAt
             updatedAt
+            mergedAt
             baseRefName
             headRefName
             reviewDecision
@@ -178,10 +189,16 @@ nonisolated enum GitHubGraphQLCatalog {
             headRepositoryOwner { login }
             repository {
               name
+              openGraphImageUrl
               owner { __typename login avatarUrl(size: 96) }
             }
             labels(first: 12) {
               nodes { id name color }
+            }
+            reactionGroups {
+              content
+              viewerHasReacted
+              reactors { totalCount }
             }
             commits(last: 1) {
               totalCount
@@ -193,6 +210,111 @@ nonisolated enum GitHubGraphQLCatalog {
                 }
               }
             }
+          }
+        }
+      }
+    }
+    """
+
+    static let viewerFeedReleasesQuery = """
+    query ViewerFeedReleases {
+      viewer {
+        starredRepositories(first: 35, orderBy: { field: STARRED_AT, direction: DESC }) {
+          nodes {
+            id
+            databaseId
+            name
+            description
+            stargazerCount
+            forkCount
+            isPrivate
+            isFork
+            isArchived
+            viewerHasStarred
+            openGraphImageUrl
+            updatedAt
+            defaultBranchRef { name }
+            primaryLanguage { name color }
+            owner { __typename login avatarUrl(size: 128) }
+            releases(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {
+              totalCount
+              nodes {
+                id
+                tagName
+                name
+                description
+                descriptionHTML
+                publishedAt
+                isPrerelease
+                isDraft
+                isLatest
+                url
+                author { login avatarUrl(size: 96) }
+                reactionGroups { content viewerHasReacted reactors { totalCount } }
+              }
+            }
+          }
+        }
+        topRepositories(first: 15, orderBy: { field: PUSHED_AT, direction: DESC }) {
+          nodes {
+            id
+            databaseId
+            name
+            description
+            stargazerCount
+            forkCount
+            isPrivate
+            isFork
+            isArchived
+            viewerHasStarred
+            openGraphImageUrl
+            updatedAt
+            defaultBranchRef { name }
+            primaryLanguage { name color }
+            owner { __typename login avatarUrl(size: 128) }
+            releases(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {
+              totalCount
+              nodes {
+                id
+                tagName
+                name
+                description
+                descriptionHTML
+                publishedAt
+                isPrerelease
+                isDraft
+                isLatest
+                url
+                author { login avatarUrl(size: 96) }
+                reactionGroups { content viewerHasReacted reactors { totalCount } }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    static let searchRepositoriesFeedQuery = """
+    query SearchRepositoriesFeed($query: String!, $first: Int!) {
+      search(type: REPOSITORY, query: $query, first: $first) {
+        nodes {
+          ... on Repository {
+            id
+            databaseId
+            name
+            description
+            stargazerCount
+            forkCount
+            isPrivate
+            isFork
+            isArchived
+            viewerHasStarred
+            openGraphImageUrl
+            updatedAt
+            defaultBranchRef { name }
+            primaryLanguage { name color }
+            owner { __typename login avatarUrl(size: 128) }
           }
         }
       }

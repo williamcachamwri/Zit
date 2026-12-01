@@ -536,7 +536,7 @@ struct HomeDashboardView: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     HStack {
                                         Text(
-                                            item.number != nil
+                                            verbatim: item.number != nil
                                                 ? "\(item.owner) / \(item.repo) #\(item.number!)"
                                                 : "\(item.owner) / \(item.repo)"
                                         )
@@ -556,7 +556,7 @@ struct HomeDashboardView: View {
                                             .font(.system(size: 16, weight: .semibold))
                                             .foregroundStyle(PrimerPalette.fgDefault)
                                             .multilineTextAlignment(.leading)
-                                            .lineLimit(2)
+                                            .lineLimit(4)
 
                                         Spacer(minLength: 4)
 
@@ -913,11 +913,17 @@ struct CreateShortcutSheetView: View {
     @State private var stateFilter: String = "Open"
     @State private var roleFilter: String = "Created by me"
     @State private var visibilityFilter: String = "Visibility"
+    @State private var organizationFilter: String = "Organization"
     @State private var sortFilter: String = "Newest"
+    @State private var viewerOrgs: [String] = []
 
     @State private var selectedSwatchIndex: Int = 0
     @State private var selectedOcticon: String = "zap"
     @State private var showScopePickerSheet: Bool = false
+
+    private var canSaveShortcut: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var activeSwatch: (name: String, fgHex: String, bgHex: String) {
         let swatches = HomeShortcutItem.nativeColorSwatches
@@ -951,7 +957,7 @@ struct CreateShortcutSheetView: View {
                                 .font(.system(size: 14))
                                 .foregroundStyle(PrimerPalette.fgMuted)
 
-                            TextField("Title (optional)", text: $title)
+                            TextField("Title", text: $title)
                                 .font(.system(size: 18, weight: .semibold))
                                 .foregroundStyle(PrimerPalette.fgDefault)
                         }
@@ -972,11 +978,8 @@ struct CreateShortcutSheetView: View {
                                 Spacer()
                                 Text(selectedScopeRepo ?? "All Repositories")
                                     .font(.system(size: 17))
-                                    .foregroundStyle(PrimerPalette.fgMuted)
+                                    .foregroundStyle(PrimerPalette.fgAccent)
                                     .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 15)
@@ -1006,10 +1009,7 @@ struct CreateShortcutSheetView: View {
                                 Spacer()
                                 Text(selectedType.rawValue)
                                     .font(.system(size: 17))
-                                    .foregroundStyle(PrimerPalette.fgMuted)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(PrimerPalette.fgSubtle)
+                                    .foregroundStyle(PrimerPalette.fgAccent)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 15)
@@ -1045,6 +1045,23 @@ struct CreateShortcutSheetView: View {
                                     } label: {
                                         shortcutFilterChip(visibilityFilter, active: visibilityFilter != "Visibility")
                                     }
+
+                                    Menu {
+                                        Button("All Organizations") { organizationFilter = "Organization" }
+                                        ForEach(viewerOrgs, id: \.self) { org in
+                                            Button(org) { organizationFilter = org }
+                                        }
+                                    } label: {
+                                        shortcutFilterChip(organizationFilter, active: organizationFilter != "Organization")
+                                    }
+
+                                    Button {
+                                        HapticFeedback.tap()
+                                        showScopePickerSheet = true
+                                    } label: {
+                                        shortcutFilterChip("Repository", active: false)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
 
                                 Menu {
@@ -1061,24 +1078,34 @@ struct CreateShortcutSheetView: View {
                     }
                     .background(PrimerPalette.canvasElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                    // Card 3: 7 Color Swatches + 7x7 Octicon Grid (`photo_7_2026-12-01_03-13-41.jpg`)
-                    VStack(spacing: 0) {
-                        HStack(spacing: 0) {
+                    // Card 3: 7 Rounded-Square Tinted Color Swatches + 45-Octicon Grid (`photo_7_2026-12-01_03-13-41.jpg`)
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
                             ForEach(Array(HomeShortcutItem.nativeColorSwatches.enumerated()), id: \.offset) { idx, swatch in
                                 let isSelected = (selectedSwatchIndex == idx)
+                                let fg = Color(hex: swatch.fgHex) ?? PrimerPalette.fgAccent
+                                let bg = Color(hex: swatch.bgHex) ?? fg.opacity(0.18)
                                 Button {
                                     HapticFeedback.selection()
                                     selectedSwatchIndex = idx
                                 } label: {
                                     ZStack {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(bg)
+                                            .frame(width: 38, height: 38)
+
                                         if isSelected {
                                             Circle()
-                                                .strokeBorder(PrimerPalette.fgDefault.opacity(0.65), lineWidth: 2)
-                                                .frame(width: 36, height: 36)
+                                                .fill(fg)
+                                                .frame(width: 20, height: 20)
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .black))
+                                                .foregroundStyle(PrimerPalette.canvasElevated)
+                                        } else {
+                                            Circle()
+                                                .strokeBorder(fg, lineWidth: 2)
+                                                .frame(width: 20, height: 20)
                                         }
-                                        Circle()
-                                            .fill(Color(hex: swatch.fgHex) ?? PrimerPalette.fgAccent)
-                                            .frame(width: 28, height: 28)
                                     }
                                     .frame(maxWidth: .infinity)
                                 }
@@ -1087,9 +1114,8 @@ struct CreateShortcutSheetView: View {
                             }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-
-                        Divider().background(PrimerPalette.hairline).padding(.horizontal, 14)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
 
                         LazyVGrid(
                             columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7),
@@ -1142,11 +1168,18 @@ struct CreateShortcutSheetView: View {
                         Text("Save")
                             .font(.system(size: 15, weight: .semibold))
                     }
+                    .disabled(!canSaveShortcut)
                     .accessibilityLabel("Save Shortcut")
                 }
             }
             .sheet(isPresented: $showScopePickerSheet) {
                 ShortcutScopeRepositoryPickerSheet(selectedScopeRepo: $selectedScopeRepo)
+            }
+            .task {
+                if !sessionStore.activeLogin.isEmpty,
+                   let orgs = try? await GitHubAPIClient.shared.fetchUserOrganizations(login: sessionStore.activeLogin) {
+                    viewerOrgs = orgs.map(\.login)
+                }
             }
         }
     }
@@ -1194,6 +1227,9 @@ struct CreateShortcutSheetView: View {
                 qualifiers.append("is:public")
             } else if visibilityFilter == "Private" {
                 qualifiers.append("is:private")
+            }
+            if organizationFilter != "Organization" && !organizationFilter.isEmpty {
+                qualifiers.append("org:\(organizationFilter)")
             }
         }
 
