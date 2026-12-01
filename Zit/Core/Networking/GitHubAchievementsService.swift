@@ -45,30 +45,73 @@ nonisolated struct GitHubAchievementsService: Sendable {
         return Self.parseAchievementsHTML(html, login: login)
     }
 
-    /// Fetches live Achievement unlock history (`Unlocked May 26`, `ploglabs/molly-terminal#46 · 2nd pull request merged`, etc.)
-    /// from `https://github.com/users/<login>/achievements/<slug>/detail` (`X-Requested-With: XMLHttpRequest`).
+    /// Fetches live Achievement unlock history (`Unlocked May 31`, `williamcachamwri/Snything#1 · Coauthored with @github-copilot-cli`,
+    /// `ploglabs/molly-terminal#46 · 2nd pull request merged`, `williamcachamwri/zalo-tg · ⭐️ 128 stars`, etc.)
+    /// PLUS upgrades to the crisp 512x512 OpenGraph / tier badge image URL when available!
     func fetchAchievementDetail(login: String, slug: String) async -> AchievementDetailSnapshot? {
         guard let encLogin = login.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let encSlug = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let url = URL(string: "https://github.com/users/\(encLogin)/achievements/\(encSlug)/detail") else {
+              let detailURL = URL(string: "https://github.com/users/\(encLogin)/achievements/\(encSlug)/detail") else {
             return nil
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: detailURL)
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.setValue("text/html, */*; q=0.01", forHTTPHeaderField: "Accept")
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
 
-        guard let (data, response) = try? await session.data(for: request),
+        async let detailTask = try? session.data(for: request)
+        async let hiResURLTask = fetchHighResolutionBadgeURL(encLogin: encLogin, encSlug: encSlug)
+
+        guard let (data, response) = await detailTask,
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8) else {
             return nil
         }
 
-        return Self.parseAchievementDetailHTML(html, login: login)
+        var snapshot = Self.parseAchievementDetailHTML(html, login: login)
+        if let hiRes = await hiResURLTask {
+            var mergedURLs = snapshot.tierImageURLs
+            mergedURLs.append(hiRes)
+            snapshot = AchievementDetailSnapshot(
+                descriptionText: snapshot.descriptionText,
+                unlockedDateLabel: snapshot.unlockedDateLabel,
+                tierCount: snapshot.tierCount,
+                tierImageURLs: mergedURLs,
+                events: snapshot.events
+            )
+        }
+        return snapshot
     }
 
+    private func fetchHighResolutionBadgeURL(encLogin: String, encSlug: String) async -> URL? {
+        guard let pageURL = URL(string: "https://github.com/\(encLogin)?achievement=\(encSlug)&tab=achievements") else {
+            return nil
+        }
+        var req = URLRequest(url: pageURL)
+        req.setValue("text/html", forHTTPHeaderField: "Accept")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await session.data(for: req),
+              let html = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        // Extract `<meta property="og:image" content="https://github.githubassets.com/assets/pair-extraordinaire-default-2486837ff754.png" />` (512x512!)
+        let ns = html as NSString
+        let headRange = NSRange(location: 0, length: min(ns.length, 40_000))
+        if let regex = try? NSRegularExpression(pattern: #"<meta[^>]+property="og:image"[^>]+content="([^"]+)""#, options: [.caseInsensitive]),
+           let m = regex.firstMatch(in: html, range: headRange),
+           m.numberOfRanges > 1 {
+            let raw = ns.substring(with: m.range(at: 1))
+            if raw.contains("githubassets.com/assets/") {
+                return URL(string: raw)
+            }
+        }
+        return nil
+    }
+
+    /// Parses ALL achievement unlock timeline entries — including `Pair Extraordinaire` where `<span>` contains
+    /// nested `<a href="/apps/github-copilot-cli" class="user-mention">@github-copilot-cli</a>`!
     static func parseAchievementDetailHTML(_ html: String, login: String) -> AchievementDetailSnapshot {
         let ns = html as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
@@ -82,7 +125,7 @@ nonisolated struct GitHubAchievementsService: Sendable {
             }
         }
 
-        // 2. Description (`<div class="mt-1">@williamcachamwri opened pull requests that have been merged.</div>`) & tier multiplier (`x4`)
+        // 2. Description (`<div class="mt-1">@williamcachamwri coauthored commits on merged pull requests.</div>`) & tier multiplier (`x4`)
         var descText: String?
         let descRegex = try? NSRegularExpression(pattern: #"</h3>[\s\S]{0,400}?<div[^>]*class="mt-1"[^>]*>([\s\S]*?)</div>"#)
         if let dm = descRegex?.firstMatch(in: html, range: fullRange), dm.numberOfRanges > 1 {
@@ -96,7 +139,7 @@ nonisolated struct GitHubAchievementsService: Sendable {
             detailTier = Int(ns.substring(with: tm.range(at: 1)))
         }
 
-        // 3. First unlocked date (`<relative-time datetime="2026-05-26T00:54:14Z"...>`)
+        // 3. First unlocked date (`<relative-time datetime="2026-05-31T13:52:56Z"...>`)
         var unlockedLabel: String?
         let dtRegex = try? NSRegularExpression(pattern: #"<relative-time[^>]*datetime="([^"]+)""#)
         if let tm = dtRegex?.firstMatch(in: html, range: fullRange), tm.numberOfRanges > 1 {
@@ -110,18 +153,44 @@ nonisolated struct GitHubAchievementsService: Sendable {
             }
         }
 
-        // 4. Tier history items (`achievement-history-tier` -> `<a class="Link" href="/ploglabs/molly-terminal/pull/46">ploglabs/molly-terminal#46</a> · <span>2nd pull request merged</span>`)
+        // 4. Tier history items (`achievement-history-tier` blocks)
+        // Supports nested `<a>` tags inside `<span>` (e.g. `<span>Coauthored with <a href="...">@github-copilot-cli</a></span>`),
+        // repo links (`<a class="Link" href="/williamcachamwri/zalo-tg">williamcachamwri/zalo-tg</a> · <span>⭐️ 128 stars</span>`),
+        // and PR/issue/discussion links!
         var events: [AchievementUnlockEvent] = []
-        let eventRegex = try? NSRegularExpression(
-            pattern: #"achievement-history-tier[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([^<]+)</a>\s*(?:·|&middot;)?\s*<span>([^<]+)</span>"#
-        )
-        for m in (eventRegex?.matches(in: html, range: fullRange) ?? []) where m.numberOfRanges >= 4 {
-            let href = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let refLabel = stripHTML(ns.substring(with: m.range(at: 2)))
-            let sub = stripHTML(ns.substring(with: m.range(at: 3)))
-            if !refLabel.isEmpty {
-                events.append(AchievementUnlockEvent(referenceLabel: refLabel, referenceHref: href, subtitle: sub))
+        let blocks = html.components(separatedBy: "achievement-history-tier")
+        let linkRegex = try? NSRegularExpression(pattern: #"<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>"#)
+        let spanRegex = try? NSRegularExpression(pattern: #"<span>([\s\S]*?)</span>"#)
+
+        for block in blocks.dropFirst() {
+            // Trim block at next TimelineItem or closing history container
+            let cutIndex = block.range(of: "TimelineItem ")?.lowerBound ?? block.endIndex
+            let segment = String(block[..<cutIndex])
+            let segNS = segment as NSString
+            let segRange = NSRange(location: 0, length: segNS.length)
+
+            guard let lm = linkRegex?.firstMatch(in: segment, range: segRange),
+                  lm.numberOfRanges >= 3 else {
+                continue
             }
+            let href = segNS.substring(with: lm.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let refLabel = stripHTML(segNS.substring(with: lm.range(at: 2)))
+            guard !refLabel.isEmpty else { continue }
+
+            let afterLinkStart = lm.range.location + lm.range.length
+            let afterLinkRange = NSRange(location: afterLinkStart, length: max(0, segNS.length - afterLinkStart))
+            var subtitle = ""
+            if let sm = spanRegex?.firstMatch(in: segment, range: afterLinkRange), sm.numberOfRanges > 1 {
+                subtitle = stripHTML(segNS.substring(with: sm.range(at: 1)))
+            } else {
+                // Fallback: strip remaining text after `·`
+                let tail = segNS.substring(with: afterLinkRange)
+                let cleanedTail = stripHTML(tail)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "·• \t\n"))
+                subtitle = cleanedTail
+            }
+
+            events.append(AchievementUnlockEvent(referenceLabel: refLabel, referenceHref: href, subtitle: subtitle))
         }
 
         return AchievementDetailSnapshot(

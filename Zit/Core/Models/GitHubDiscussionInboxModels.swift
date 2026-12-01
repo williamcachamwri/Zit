@@ -1,13 +1,14 @@
 import Foundation
 import SwiftUI
 
-struct GitHubDiscussion: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct GitHubDiscussion: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let repoOwner: String
     let repoName: String
     let number: Int
     let title: String
     let bodyMarkdown: String
+    var bodyHTML: String? = nil
     let categoryName: String
     let categoryEmoji: String
     let authorLogin: String
@@ -20,11 +21,12 @@ struct GitHubDiscussion: Identifiable, Codable, Hashable, Sendable {
     let updatedAt: Date?
 }
 
-struct GitHubDiscussionComment: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct GitHubDiscussionComment: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let authorLogin: String
     let authorAvatarURL: URL?
     let bodyMarkdown: String
+    var bodyHTML: String? = nil
     let createdAt: Date?
     let isAnswer: Bool
     let upvoteCount: Int
@@ -56,12 +58,15 @@ nonisolated struct GitHubNotificationThread: Identifiable, Codable, Hashable, Se
     let subjectTitle: String
     let subjectType: String // Issue, PullRequest, Release, Discussion, CheckSuite, Commit, RepositoryVulnerabilityAlert
     let subjectURL: String?
+    var latestCommentURL: String? = nil
     let subjectNumber: Int?
     let reason: String
     var isUnread: Bool
     var isSaved: Bool
     var isDone: Bool = false
     var visualState: SubjectVisualState = .open
+    var summaryActorAvatarURL: URL? = nil
+    var summarySubtitle: String? = nil
     let updatedAt: Date?
 
     var isFocused: Bool {
@@ -71,6 +76,53 @@ nonisolated struct GitHubNotificationThread: Identifiable, Codable, Hashable, Se
         default:
             subjectType == "CheckSuite" && visualState == .ciFailed
         }
+    }
+
+    /// Generates the native GitHub iOS 3rd-line summary (`photo_6_2026-12-01_03-13-41.jpg`:
+    /// `"The run for main has failed."` / `"The run for v0.2.2 has failed."` / hydrated comment body).
+    var effectiveSummaryLine: String {
+        if let summarySubtitle, !summarySubtitle.isEmpty {
+            return summarySubtitle
+        }
+        if subjectType == "CheckSuite" {
+            return Self.inferCheckSuiteSummary(from: subjectTitle)
+        }
+        return switch reason.lowercased() {
+        case "review_requested": "Review requested"
+        case "team_mention": "Team mentioned"
+        case "security_alert": "Security alert"
+        case "assign": "Assigned to you"
+        case "mention": "Mentioned you"
+        case "author": "Activity on your thread"
+        case "state_change": "State changed"
+        case "comment": "New comment"
+        default: reason.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    nonisolated static func inferCheckSuiteSummary(from title: String) -> String {
+        let lower = title.lowercased()
+        // e.g. "CI workflow run failed for main branch" -> "The run for main has failed."
+        // e.g. "Release workflow run failed for v0.2.2 branch" -> "The run for v0.2.2 has failed."
+        if let forRange = title.range(of: " for ", options: .caseInsensitive) {
+            var branchPart = String(title[forRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if branchPart.lowercased().hasSuffix(" branch") {
+                branchPart = String(branchPart.dropLast(" branch".count)).trimmingCharacters(in: .whitespaces)
+            }
+            if !branchPart.isEmpty {
+                if lower.contains("fail") {
+                    return "The run for \(branchPart) has failed."
+                } else if lower.contains("succeed") || lower.contains("pass") {
+                    return "The run for \(branchPart) succeeded."
+                } else if lower.contains("cancel") {
+                    return "The run for \(branchPart) was cancelled."
+                }
+            }
+        }
+        if lower.contains("fail") {
+            return "The workflow run has failed."
+        }
+        return "CI workflow activity"
     }
 
     @MainActor
@@ -139,7 +191,7 @@ nonisolated struct GitHubNotificationThread: Identifiable, Codable, Hashable, Se
         if lower.contains("succeed") || lower.contains("pass") || lower.contains("success") {
             return .ciSucceeded
         }
-        return .ciFailed // GitHub sends CheckSuite notifications by default when CI workflow runs fail
+        return .ciFailed
     }
 
     @MainActor
@@ -153,7 +205,8 @@ nonisolated struct GitHubNotificationThread: Identifiable, Codable, Hashable, Se
     }
 }
 
-struct HomeShortcutItem: Identifiable, Codable, Hashable, Sendable {
+/// Exact `Shortcuts.framework` model supporting both Suggested Shortcuts (`photo_5`) and Custom Shortcuts (`photo_7`).
+nonisolated struct HomeShortcutItem: Identifiable, Codable, Hashable, Sendable {
     enum TargetKind: String, Codable, Hashable, Sendable {
         case assignedIssues
         case mentionedIssues
@@ -163,60 +216,120 @@ struct HomeShortcutItem: Identifiable, Codable, Hashable, Sendable {
         case createdPRs
         case discussions
         case trending
+        case customSearch
+    }
+
+    enum SearchType: String, Codable, CaseIterable, Hashable, Sendable {
+        case issues = "Issues"
+        case pullRequests = "Pull Requests"
+        case discussions = "Discussions"
     }
 
     let id: String
     var title: String
-    var subtitle: String
+    var subtitle: String // Shown above Title in `photo_5` & `photo_7` (e.g. "Issues", "Pull Requests", "ploglabs/molly-terminal")
     var octicon: String
-    var colorHex: String
+    var colorHex: String // Foreground icon tint hex
+    var bgHex: String? = nil // Tinted dark badge container hex matching `photo_5` & `photo_7`
     var target: TargetKind
+    var searchType: SearchType = .issues
+    var scopeRepo: String? = nil // nil = All Repositories, or "owner/repo"
+    var customQuery: String? = nil // e.g. "is:open author:@me"
 
-    static let suggestedCatalog: [HomeShortcutItem] = [
-        HomeShortcutItem(
-            id: "sc-assigned-issues",
-            title: "Assigned Issues",
-            subtitle: "Open issues assigned to you",
-            octicon: "issue-opened",
-            colorHex: "2da44e",
-            target: .assignedIssues
-        ),
-        HomeShortcutItem(
-            id: "sc-review-requests",
-            title: "Review Requests",
-            subtitle: "Pull requests awaiting your review",
-            octicon: "git-pull-request",
-            colorHex: "2f81f7",
-            target: .reviewRequests
-        ),
-        HomeShortcutItem(
-            id: "sc-mentions",
-            title: "Mentions",
-            subtitle: "Issues mentioning you across GitHub",
-            octicon: "mention",
-            colorHex: "d29922",
-            target: .mentionedIssues
-        ),
-        HomeShortcutItem(
-            id: "sc-my-prs",
-            title: "My Pull Requests",
-            subtitle: "Open pull requests created by you",
-            octicon: "git-pull-request",
-            colorHex: "8957e5",
-            target: .createdPRs
-        ),
-        HomeShortcutItem(
-            id: "sc-discussions",
-            title: "Discussions",
-            subtitle: "Recent community discussions",
-            octicon: "comment-discussion",
-            colorHex: "8957e5",
-            target: .discussions
-        ),
+    /// Exact 7 color swatches in `Create Shortcut` (`photo_7_2026-12-01_03-13-41.jpg`).
+    static let nativeColorSwatches: [(name: String, fgHex: String, bgHex: String)] = [
+        ("Neutral", "9198a1", "262b33"),
+        ("Blue", "4493f8", "122643"),
+        ("Green", "3fb950", "12311d"),
+        ("Orange", "f0883e", "372110"),
+        ("Red", "f85149", "39171b"),
+        ("Purple", "a371f7", "291b45"),
+        ("Violet", "db61a2", "351833"),
     ]
+
+    /// Exact 45 Octicons (7 columns × 6 rows + 3) in `Create Shortcut` (`photo_7_2026-12-01_03-13-41.jpg`).
+    static let nativeOcticonGrid: [String] = [
+        "zap", "issue-opened", "git-pull-request", "comment-discussion", "organization", "person", "people",
+        "briefcase", "file-diff", "code-review", "file-code", "terminal", "tools", "beaker",
+        "alert", "eye", "telescope", "bookmark", "calendar", "meter", "moon",
+        "sun", "flame", "bug", "north-star", "rocket", "squirrel", "hubot",
+        "dependabot", "clock", "mention", "smiley", "archive", "gear", "home",
+        "link", "repo", "repo-forked", "lock", "repo-template", "star", "comment",
+        "copilot", "globe", "inbox",
+    ]
+
+    /// Exact Suggested Shortcuts matching `photo_5_2026-12-01_03-13-41.jpg`, enriched dynamically with viewer's real repos!
+    static func buildSuggestedShortcuts(recentRepos: [String] = []) -> [HomeShortcutItem] {
+        var items: [HomeShortcutItem] = [
+            HomeShortcutItem(
+                id: "sc-mentioned-issues",
+                title: "Mentioned",
+                subtitle: "Issues",
+                octicon: "eye",
+                colorHex: "3fb950",
+                bgHex: "12311d",
+                target: .mentionedIssues,
+                searchType: .issues
+            ),
+            HomeShortcutItem(
+                id: "sc-assigned-issues",
+                title: "Assigned",
+                subtitle: "Issues",
+                octicon: "tools",
+                colorHex: "f85149",
+                bgHex: "39171b",
+                target: .assignedIssues,
+                searchType: .issues
+            ),
+            HomeShortcutItem(
+                id: "sc-review-requests",
+                title: "Review requested",
+                subtitle: "Pull Requests",
+                octicon: "code-review",
+                colorHex: "4493f8",
+                bgHex: "122643",
+                target: .reviewRequests,
+                searchType: .pullRequests
+            ),
+        ]
+
+        if let firstRepo = recentRepos.first, !firstRepo.isEmpty {
+            items.append(
+                HomeShortcutItem(
+                    id: "sc-repo-prs-\(firstRepo)",
+                    title: "",
+                    subtitle: firstRepo,
+                    octicon: "git-pull-request",
+                    colorHex: "4493f8",
+                    bgHex: "122643",
+                    target: .customSearch,
+                    searchType: .pullRequests,
+                    scopeRepo: firstRepo,
+                    customQuery: "is:open"
+                )
+            )
+            items.append(
+                HomeShortcutItem(
+                    id: "sc-repo-closed-issues-\(firstRepo)",
+                    title: "Closed",
+                    subtitle: firstRepo,
+                    octicon: "issue-opened",
+                    colorHex: "3fb950",
+                    bgHex: "12311d",
+                    target: .customSearch,
+                    searchType: .issues,
+                    scopeRepo: firstRepo,
+                    customQuery: "is:closed"
+                )
+            )
+        }
+        return items
+    }
+
+    static let suggestedCatalog: [HomeShortcutItem] = buildSuggestedShortcuts()
 }
 
-struct RecentActivityItem: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct RecentActivityItem: Identifiable, Codable, Hashable, Sendable {
     enum Kind: String, Codable, Hashable, Sendable {
         case issueOpen
         case issueClosed
@@ -234,7 +347,7 @@ struct RecentActivityItem: Identifiable, Codable, Hashable, Sendable {
     let repo: String
     let number: Int?
     let title: String
-    let subtitle: String?
+    let subtitle: String? // e.g. "You created", "You commented" (`photo_1_2026-12-01_03-13-41.jpg`)
     let commentCount: Int
     let updatedAt: Date
 }

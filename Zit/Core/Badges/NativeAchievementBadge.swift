@@ -3,14 +3,14 @@ import SwiftUI
 
 nonisolated struct AchievementUnlockEvent: Identifiable, Codable, Hashable, Sendable {
     var id: String { "\(referenceLabel)-\(subtitle)" }
-    let referenceLabel: String // e.g. "ploglabs/molly-terminal#46"
-    let referenceHref: String? // e.g. "/ploglabs/molly-terminal/pull/46"
-    let subtitle: String       // e.g. "2nd pull request merged"
+    let referenceLabel: String // e.g. "williamcachamwri/Snything#1" or "ploglabs/molly-terminal#46"
+    let referenceHref: String? // e.g. "/williamcachamwri/Snything/pull/1"
+    let subtitle: String       // e.g. "Coauthored with @github-copilot-cli" or "2nd pull request merged"
 }
 
 nonisolated struct AchievementDetailSnapshot: Codable, Hashable, Sendable {
     let descriptionText: String?
-    let unlockedDateLabel: String? // e.g. "Unlocked May 26"
+    let unlockedDateLabel: String? // e.g. "Unlocked May 31"
     var tierCount: Int? = nil
     let tierImageURLs: [URL]
     let events: [AchievementUnlockEvent]
@@ -47,7 +47,7 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
         case "yolo":
             [Color(red: 0.96, green: 0.44, blue: 0.62), Color(red: 0.42, green: 0.68, blue: 0.98)]
         case "pair-extraordinaire":
-            [Color(red: 0.24, green: 0.78, blue: 0.44), Color(red: 0.56, green: 0.88, blue: 0.36)]
+            [Color(red: 0.22, green: 0.74, blue: 0.30), Color(red: 0.62, green: 0.92, blue: 0.42)]
         case "quickdraw":
             [Color(red: 0.95, green: 0.68, blue: 0.18), Color(red: 0.88, green: 0.38, blue: 0.16)]
         case "starstruck":
@@ -69,27 +69,29 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
-    /// Deep atmospheric modal canvas matching the official GitHub iOS Achievement Pager (`photo_2_2026-12-01_01-37-59.jpg`: `#012652` -> `#03326C`).
+    /// Exact official GitHub iOS Achievement Pager modal backgrounds:
+    /// - `Pair Extraordinaire` (`photo_13_2026-12-01_03-13-41.jpg`): rich leaf green `#1C6915` -> `#185D12`
+    /// - `Pull Shark` (`photo_2_2026-12-01_01-37-59.jpg`): deep ocean blue `#022857` -> `#04326B`
     var modalBackdropGradient: [Color] {
         switch slug.lowercased() {
-        case "pull-shark":
-            [Color(red: 0.008, green: 0.153, blue: 0.329), Color(red: 0.016, green: 0.200, blue: 0.431)]
-        case "yolo":
-            [Color(red: 0.196, green: 0.102, blue: 0.345), Color(red: 0.125, green: 0.204, blue: 0.420)]
         case "pair-extraordinaire":
-            [Color(red: 0.039, green: 0.224, blue: 0.173), Color(red: 0.063, green: 0.286, blue: 0.212)]
+            [Color(red: 0.110, green: 0.412, blue: 0.082), Color(red: 0.094, green: 0.365, blue: 0.071)]
+        case "pull-shark":
+            [Color(red: 0.008, green: 0.157, blue: 0.341), Color(red: 0.016, green: 0.196, blue: 0.420)]
+        case "yolo":
+            [Color(red: 0.176, green: 0.235, blue: 0.482), Color(red: 0.251, green: 0.165, blue: 0.455)]
         case "starstruck":
-            [Color(red: 0.227, green: 0.145, blue: 0.039), Color(red: 0.165, green: 0.106, blue: 0.235)]
+            [Color(red: 0.376, green: 0.212, blue: 0.055), Color(red: 0.282, green: 0.157, blue: 0.043)]
         case "quickdraw":
-            [Color(red: 0.239, green: 0.141, blue: 0.059), Color(red: 0.157, green: 0.094, blue: 0.059)]
+            [Color(red: 0.365, green: 0.204, blue: 0.090), Color(red: 0.267, green: 0.145, blue: 0.067)]
         case "galaxy-brain":
-            [Color(red: 0.157, green: 0.075, blue: 0.322), Color(red: 0.255, green: 0.094, blue: 0.353)]
+            [Color(red: 0.180, green: 0.094, blue: 0.365), Color(red: 0.267, green: 0.114, blue: 0.396)]
         case "public-sponsor":
-            [Color(red: 0.275, green: 0.067, blue: 0.224), Color(red: 0.176, green: 0.067, blue: 0.286)]
+            [Color(red: 0.345, green: 0.090, blue: 0.255), Color(red: 0.235, green: 0.075, blue: 0.310)]
         case "arctic-code-vault-contributor":
             [Color(red: 0.035, green: 0.176, blue: 0.310), Color(red: 0.055, green: 0.243, blue: 0.396)]
         case "mars-2020-contributor":
-            [Color(red: 0.267, green: 0.090, blue: 0.075), Color(red: 0.165, green: 0.067, blue: 0.090)]
+            [Color(red: 0.310, green: 0.110, blue: 0.086), Color(red: 0.204, green: 0.078, blue: 0.086)]
         default:
             [Color(red: 0.035, green: 0.153, blue: 0.322), Color(red: 0.067, green: 0.196, blue: 0.380)]
         }
@@ -99,7 +101,7 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
         switch slug.lowercased() {
         case "pull-shark": "arrow.triangle.merge"
         case "yolo": "bolt.fill"
-        case "pair-extraordinaire": "person.2.fill"
+        case "pair-extraordinaire": "leaf.fill"
         case "quickdraw": "hare.fill"
         case "starstruck": "star.circle.fill"
         case "galaxy-brain": "brain.head.profile"
@@ -161,17 +163,21 @@ struct AchievementPileView: View {
 struct AchievementCircleAvatar: View {
     let achievement: GitHubAchievement
     var size: CGFloat = 32
+    var overrideImageURL: URL? = nil
     var showTierPill: Bool = true
 
     var body: some View {
+        let targetURL = overrideImageURL ?? achievement.badgeImageURL
+
         ZStack(alignment: .bottomTrailing) {
             Group {
-                if let url = achievement.badgeImageURL {
+                if let url = targetURL {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image
                                 .resizable()
+                                .interpolation(.high)
                                 .scaledToFill()
                         default:
                             vectorFallback
@@ -187,7 +193,7 @@ struct AchievementCircleAvatar: View {
                 Circle()
                     .strokeBorder(.white, lineWidth: size >= 160 ? 9 : (size > 48 ? 3.5 : 2))
             )
-            .shadow(color: .black.opacity(0.35), radius: size >= 160 ? 12 : 3, x: 0, y: size >= 160 ? 6 : 1)
+            .shadow(color: .black.opacity(0.28), radius: size >= 160 ? 12 : 3, x: 0, y: size >= 160 ? 6 : 1)
 
             if showTierPill, let tierText = achievement.tierDisplayBadge, size >= 36 && size < 150 {
                 Text(tierText)

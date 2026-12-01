@@ -55,13 +55,18 @@ nonisolated enum GitHubGraphQLCatalog {
               isPrivate
               isFork
               isArchived
+              forkingAllowed
+              isEmpty
+              hasIssuesEnabled
+              viewerPermission
+              viewerCanAdminister
               viewerHasStarred
               homepageUrl
               openGraphImageUrl
               updatedAt
               defaultBranchRef { name }
               primaryLanguage { name color }
-              owner { login avatarUrl(size: 128) }
+              owner { __typename login avatarUrl(size: 128) }
             }
           }
         }
@@ -81,6 +86,7 @@ nonisolated enum GitHubGraphQLCatalog {
     }
     """
 
+    /// Exact `RepoFragment` permissions & fork existence fields from `GraphQLDotcom.framework`!
     static let repositoryOverviewQuery = """
     query RepositoryOverview($owner: String!, $name: String!) {
       repository(owner: $owner, name: $name) {
@@ -93,6 +99,11 @@ nonisolated enum GitHubGraphQLCatalog {
         watchers { totalCount }
         issues(states: OPEN) { totalCount }
         pullRequests(states: OPEN) { totalCount }
+        forks(first: 1, affiliations: [OWNER]) {
+          nodes {
+            nameWithOwner
+          }
+        }
         releases(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {
           totalCount
           nodes {
@@ -111,7 +122,13 @@ nonisolated enum GitHubGraphQLCatalog {
         isPrivate
         isFork
         isArchived
+        isEmpty
+        forkingAllowed
+        hasIssuesEnabled
+        hasProjectsEnabled
         hasDiscussionsEnabled
+        viewerPermission
+        viewerCanAdminister
         viewerHasStarred
         viewerSubscription
         homepageUrl
@@ -120,7 +137,7 @@ nonisolated enum GitHubGraphQLCatalog {
         licenseInfo { spdxId name }
         parent { nameWithOwner }
         primaryLanguage { name color }
-        owner { login avatarUrl(size: 128) }
+        owner { __typename login avatarUrl(size: 128) }
         defaultBranchRef {
           name
           target {
@@ -128,6 +145,476 @@ nonisolated enum GitHubGraphQLCatalog {
               history { totalCount }
             }
           }
+        }
+      }
+    }
+    """
+
+    /// GraphQL Pull Request search with REAL `statusCheckRollup.state` and `reviewDecision`!
+    /// Eliminates the fake green `✓ Checks` bug on failed PRs (`media_1796124170689_77b0f8a6.jpg` vs `photo_2_2026-11-30_22-33-50.jpg`).
+    static let searchPullRequestsRichQuery = """
+    query SearchPullRequestsRich($query: String!, $first: Int!) {
+      search(type: ISSUE, query: $query, first: $first) {
+        nodes {
+          ... on PullRequest {
+            id
+            number
+            title
+            state
+            isDraft
+            body
+            createdAt
+            updatedAt
+            baseRefName
+            headRefName
+            reviewDecision
+            mergeStateStatus
+            authorAssociation
+            changedFiles
+            additions
+            deletions
+            totalCommentsCount
+            author { login avatarUrl(size: 96) }
+            headRepositoryOwner { login }
+            repository {
+              name
+              owner { __typename login avatarUrl(size: 96) }
+            }
+            labels(first: 12) {
+              nodes { id name color }
+            }
+            commits(last: 1) {
+              totalCount
+              nodes {
+                commit {
+                  statusCheckRollup {
+                    state
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    /// Full GraphQL Issue & PullRequest Detail + `closingIssuesReferences` + `closedByPullRequestsReferences`
+    /// + `bodyHTML` + rich `timelineItems` (including `CrossReferencedEvent`, `ConnectedEvent`, `ReferencedEvent`,
+    /// `HeadRefForcePushedEvent` with exact branch & SHAs, and `PullRequestCommit` with real `statusCheckRollup.state`!).
+    static let issueOrPullRequestDetailQuery = """
+    query IssueOrPullRequestDetail($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        owner { __typename login avatarUrl(size: 96) }
+        issueOrPullRequest(number: $number) {
+          __typename
+          ... on Issue {
+            id
+            number
+            title
+            state
+            stateReason
+            body
+            bodyHTML
+            createdAt
+            updatedAt
+            viewerCanUpdate
+            authorAssociation
+            author { login avatarUrl(size: 96) }
+            labels(first: 25) { nodes { id name color } }
+            comments { totalCount }
+            reactionGroups { content viewerHasReacted reactors { totalCount } }
+            closedByPullRequestsReferences(includeClosedPrs: true, first: 10) {
+              nodes {
+                number
+                title
+                state
+                isDraft
+                merged
+                repository { name owner { login } }
+              }
+            }
+            timelineItems(first: 80, itemTypes: [
+              ISSUE_COMMENT,
+              RENAMED_TITLE_EVENT,
+              LABELED_EVENT,
+              UNLABELED_EVENT,
+              ASSIGNED_EVENT,
+              UNASSIGNED_EVENT,
+              CROSS_REFERENCED_EVENT,
+              CONNECTED_EVENT,
+              DISCONNECTED_EVENT,
+              REFERENCED_EVENT,
+              CLOSED_EVENT,
+              REOPENED_EVENT
+            ]) {
+              nodes {
+                __typename
+                ... on IssueComment {
+                  id
+                  databaseId
+                  body
+                  bodyHTML
+                  createdAt
+                  authorAssociation
+                  viewerCanUpdate
+                  viewerCanDelete
+                  author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
+                }
+                ... on RenamedTitleEvent {
+                  id
+                  previousTitle
+                  currentTitle
+                  createdAt
+                  actor { login }
+                }
+                ... on LabeledEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  label { id name color }
+                }
+                ... on UnlabeledEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  label { id name color }
+                }
+                ... on AssignedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  assignee { ... on User { login } ... on Bot { login } }
+                }
+                ... on UnassignedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  assignee { ... on User { login } ... on Bot { login } }
+                }
+                ... on CrossReferencedEvent {
+                  id
+                  createdAt
+                  willCloseTarget
+                  actor { login }
+                  source {
+                    __typename
+                    ... on Issue {
+                      number
+                      title
+                      state
+                      stateReason
+                      repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number
+                      title
+                      state
+                      isDraft
+                      merged
+                      repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on ConnectedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  subject {
+                    __typename
+                    ... on Issue {
+                      number title state stateReason repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number title state isDraft merged repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on DisconnectedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  subject {
+                    __typename
+                    ... on Issue {
+                      number title state stateReason repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number title state isDraft merged repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on ReferencedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  commit { oid abbreviatedOid messageHeadline }
+                  commitRepository { name owner { login } }
+                }
+                ... on ClosedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+                ... on ReopenedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+              }
+            }
+          }
+          ... on PullRequest {
+            id
+            number
+            title
+            state
+            isDraft
+            merged
+            body
+            bodyHTML
+            baseRefName
+            headRefName
+            createdAt
+            updatedAt
+            changedFiles
+            additions
+            deletions
+            totalCommentsCount
+            reviewDecision
+            mergeStateStatus
+            mergeable
+            viewerCanUpdate
+            viewerCanMergeAsAdmin
+            authorAssociation
+            author { login avatarUrl(size: 96) }
+            headRepositoryOwner { login }
+            labels(first: 25) { nodes { id name color } }
+            reactionGroups { content viewerHasReacted reactors { totalCount } }
+            closingIssuesReferences(first: 10) {
+              nodes {
+                number
+                title
+                state
+                stateReason
+                repository { name owner { login } }
+              }
+            }
+            commits(last: 1) {
+              totalCount
+              nodes {
+                commit {
+                  oid
+                  statusCheckRollup {
+                    state
+                  }
+                }
+              }
+            }
+            timelineItems(first: 80, itemTypes: [
+              ISSUE_COMMENT,
+              PULL_REQUEST_COMMIT,
+              PULL_REQUEST_REVIEW,
+              RENAMED_TITLE_EVENT,
+              HEAD_REF_FORCE_PUSHED_EVENT,
+              LABELED_EVENT,
+              UNLABELED_EVENT,
+              ASSIGNED_EVENT,
+              UNASSIGNED_EVENT,
+              CROSS_REFERENCED_EVENT,
+              CONNECTED_EVENT,
+              DISCONNECTED_EVENT,
+              REFERENCED_EVENT,
+              CLOSED_EVENT,
+              REOPENED_EVENT,
+              MERGED_EVENT
+            ]) {
+              nodes {
+                __typename
+                ... on IssueComment {
+                  id
+                  databaseId
+                  body
+                  bodyHTML
+                  createdAt
+                  authorAssociation
+                  viewerCanUpdate
+                  viewerCanDelete
+                  author { login avatarUrl(size: 96) }
+                  reactionGroups { content viewerHasReacted reactors { totalCount } }
+                }
+                ... on PullRequestCommit {
+                  id
+                  commit {
+                    oid
+                    abbreviatedOid
+                    messageHeadline
+                    committedDate
+                    author { avatarUrl(size: 64) }
+                    statusCheckRollup { state }
+                  }
+                }
+                ... on PullRequestReview {
+                  id
+                  state
+                  body
+                  bodyHTML
+                  createdAt
+                  author { login avatarUrl(size: 96) }
+                }
+                ... on RenamedTitleEvent {
+                  id
+                  previousTitle
+                  currentTitle
+                  createdAt
+                  actor { login }
+                }
+                ... on HeadRefForcePushedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  ref { name }
+                  beforeCommit { abbreviatedOid }
+                  afterCommit { abbreviatedOid }
+                }
+                ... on LabeledEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  label { id name color }
+                }
+                ... on UnlabeledEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  label { id name color }
+                }
+                ... on AssignedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  assignee { ... on User { login } ... on Bot { login } }
+                }
+                ... on UnassignedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  assignee { ... on User { login } ... on Bot { login } }
+                }
+                ... on CrossReferencedEvent {
+                  id
+                  createdAt
+                  willCloseTarget
+                  actor { login }
+                  source {
+                    __typename
+                    ... on Issue {
+                      number title state stateReason repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number title state isDraft merged repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on ConnectedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  subject {
+                    __typename
+                    ... on Issue {
+                      number title state stateReason repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number title state isDraft merged repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on DisconnectedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  subject {
+                    __typename
+                    ... on Issue {
+                      number title state stateReason repository { name owner { login } }
+                    }
+                    ... on PullRequest {
+                      number title state isDraft merged repository { name owner { login } }
+                    }
+                  }
+                }
+                ... on ReferencedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                  commit { oid abbreviatedOid messageHeadline }
+                  commitRepository { name owner { login } }
+                }
+                ... on ClosedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+                ... on ReopenedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+                ... on MergedEvent {
+                  id
+                  createdAt
+                  actor { login }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    static let viewerTopRepositoriesForFavoritesQuery = """
+    query ViewerTopRepositories($first: Int!) {
+      viewer {
+        topRepositories(first: $first, orderBy: { field: PUSHED_AT, direction: DESC }) {
+          nodes {
+            id
+            databaseId
+            name
+            description
+            stargazerCount
+            forkCount
+            isPrivate
+            isFork
+            isArchived
+            viewerHasStarred
+            updatedAt
+            defaultBranchRef { name }
+            primaryLanguage { name color }
+            owner { __typename login avatarUrl(size: 128) }
+          }
+        }
+      }
+    }
+    """
+
+    static let addReactionMutation = """
+    mutation AddReaction($subjectId: ID!, $content: ReactionContent!) {
+      addReaction(input: { subjectId: $subjectId, content: $content }) {
+        subject {
+          reactionGroups { content viewerHasReacted reactors { totalCount } }
+        }
+      }
+    }
+    """
+
+    static let removeReactionMutation = """
+    mutation RemoveReaction($subjectId: ID!, $content: ReactionContent!) {
+      removeReaction(input: { subjectId: $subjectId, content: $content }) {
+        subject {
+          reactionGroups { content viewerHasReacted reactors { totalCount } }
         }
       }
     }
@@ -186,6 +673,7 @@ nonisolated enum GitHubGraphQLCatalog {
             number
             title
             body
+            bodyHTML
             upvoteCount
             viewerHasUpvoted
             createdAt
@@ -209,6 +697,7 @@ nonisolated enum GitHubGraphQLCatalog {
           number
           title
           body
+          bodyHTML
           upvoteCount
           viewerHasUpvoted
           createdAt
@@ -221,12 +710,29 @@ nonisolated enum GitHubGraphQLCatalog {
             nodes {
               id
               body
+              bodyHTML
               createdAt
               isAnswer
               upvoteCount
               author { login avatarUrl(size: 96) }
             }
           }
+        }
+      }
+    }
+    """
+
+    static let addDiscussionCommentMutation = """
+    mutation AddDiscussionComment($discussionId: ID!, $body: String!) {
+      addDiscussionComment(input: { discussionId: $discussionId, body: $body }) {
+        comment {
+          id
+          body
+          bodyHTML
+          createdAt
+          isAnswer
+          upvoteCount
+          author { login avatarUrl(size: 96) }
         }
       }
     }
