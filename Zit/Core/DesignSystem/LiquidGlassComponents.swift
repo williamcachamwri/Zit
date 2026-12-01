@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// Standalone circular Liquid Glass button for surfaces OUTSIDE `UINavigationBar`
+/// (e.g., `GlobalSearchView`, `AchievementDetailModalView`, floating action buttons).
+/// Uses `.buttonStyle(.plain)` + `.glassEffect(.regular.interactive(), in: .circle)` so there is
+/// NEVER an inner rectangular bezel (`Ảnh 5`) or +13pt double-padding inflation (`Ảnh 4`).
 struct LiquidGlassIconButton: View {
     let systemImage: String?
     let octicon: String?
@@ -40,8 +44,46 @@ struct LiquidGlassIconButton: View {
             .frame(width: size, height: size)
             .contentShape(.circle)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(accessibilityTitle)
+    }
+}
+
+/// Native iOS 26 `UINavigationBar` circular Liquid Glass Back button (`<`).
+/// Because `UINavigationBar` on iOS 26 automatically provides a circular Liquid Glass container
+/// around single-icon `ToolbarItem`s, we must NOT apply `.buttonStyle(.glass)` or `.glassEffect` inside
+/// `ToolbarItem` (which caused the inner gray square artifact in `Ảnh 5`).
+struct NativeToolbarBackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            HapticFeedback.tap()
+            action()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(PrimerPalette.fgDefault)
+        }
+        .accessibilityLabel("Back")
+    }
+}
+
+struct NativeToolbarIconButton: View {
+    let systemImage: String
+    let accessibilityTitle: String
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            HapticFeedback.tap()
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(PrimerPalette.fgDefault)
+        }
         .accessibilityLabel(accessibilityTitle)
     }
 }
@@ -67,7 +109,7 @@ struct LiquidGlassFilterPill: View {
                 if hasDropdown {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PrimerPalette.fgMuted)
+                        .foregroundStyle(isActive ? PrimerPalette.fgAccent : PrimerPalette.fgMuted)
                 }
             }
             .foregroundStyle(isActive ? PrimerPalette.fgAccent : PrimerPalette.fgDefault)
@@ -125,8 +167,8 @@ struct FloatingDetailActionsCluster: View {
                     HapticFeedback.tap()
                     onInfo()
                 } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 17, weight: .semibold))
+                    Image(systemName: "info")
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(PrimerPalette.fgDefault)
                         .frame(width: 42, height: 42)
                         .glassEffect(.regular.interactive(), in: .circle)

@@ -107,7 +107,7 @@ struct TimelineItem: Identifiable, Hashable, Sendable {
     let payload: TimelineEventPayload
 }
 
-struct DiffLineItem: Identifiable, Hashable, Sendable {
+nonisolated struct DiffLineItem: Identifiable, Hashable, Sendable {
     let id: String
     let kind: LineKind
     let oldLineNumber: Int?
@@ -122,7 +122,7 @@ struct DiffLineItem: Identifiable, Hashable, Sendable {
     }
 }
 
-struct DiffFileItem: Identifiable, Hashable, Sendable {
+nonisolated struct DiffFileItem: Identifiable, Hashable, Sendable {
     var id: String { filename }
     let filename: String
     let status: String // modified, added, removed, renamed

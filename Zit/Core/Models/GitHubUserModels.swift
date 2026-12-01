@@ -1,9 +1,56 @@
 import Foundation
 
-struct GitHubUserStatus: Codable, Hashable, Sendable {
+nonisolated struct GitHubUserStatus: Codable, Hashable, Sendable {
     let emoji: String?
     let message: String?
     let indicatesLimitedAvailability: Bool
+    var emojiHTML: String? = nil
+
+    var displayEmoji: String? {
+        if let html = emojiHTML {
+            let stripped = html
+                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                return stripped
+            }
+        }
+        guard let raw = emoji?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if !raw.hasPrefix(":") {
+            return raw
+        }
+        return Self.shortcodeMap[raw.lowercased()] ?? "💬"
+    }
+
+    var hasContent: Bool {
+        let hasMsg = !(message?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasEmj = displayEmoji != nil
+        return hasMsg || hasEmj
+    }
+
+    private static let shortcodeMap: [String: String] = [
+        ":dart:": "🎯",
+        ":rocket:": "🚀",
+        ":palm_tree:": "🌴",
+        ":face_with_thermometer:": "🤒",
+        ":house:": "🏠",
+        ":thought_balloon:": "💭",
+        ":sparkles:": "✨",
+        ":fire:": "🔥",
+        ":zap:": "⚡️",
+        ":computer:": "💻",
+        ":coffee:": "☕️",
+        ":sleeping:": "😴",
+        ":ship:": "🚢",
+        ":bug:": "🐛",
+        ":headphones:": "🎧",
+        ":books:": "📚",
+        ":construction:": "🚧",
+        ":heart:": "❤️",
+        ":octocat:": "🐙",
+    ]
 }
 
 struct GitHubSocialAccount: Identifiable, Codable, Hashable, Sendable {
@@ -13,14 +60,14 @@ struct GitHubSocialAccount: Identifiable, Codable, Hashable, Sendable {
     let url: String
 }
 
-struct ContributionDay: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct ContributionDay: Identifiable, Codable, Hashable, Sendable {
     var id: String { date }
     let date: String
     let level: Int // 0...4
     let count: Int
 }
 
-struct ContributionWeek: Identifiable, Codable, Hashable, Sendable {
+nonisolated struct ContributionWeek: Identifiable, Codable, Hashable, Sendable {
     let id: Int
     let days: [ContributionDay]
 }
@@ -36,10 +83,38 @@ struct GitHubOrganizationSummary: Identifiable, Codable, Hashable, Sendable {
 struct GitHubUserSummary: Identifiable, Codable, Hashable, Sendable {
     var id: String { login }
     let login: String
-    let name: String?
-    let bio: String?
+    var name: String?
+    var pronouns: String? = nil
+    var bio: String?
     let avatarURL: URL?
+    var location: String? = nil
+    var websiteURL: String? = nil
+    var repositoriesCount: Int? = nil
+    var starredCount: Int? = nil
+    var utcOffsetHours: Double? = nil
+    var contributionsCount: Int? = nil
     var viewerIsFollowing: Bool = false
+    var isViewer: Bool = false
+
+    nonisolated static func formattedLocalTime(utcOffsetHours: Double?, now: Date = .now) -> String? {
+        guard let hours = utcOffsetHours else { return nil }
+        let seconds = Int((hours * 3600.0).rounded())
+        guard let tz = TimeZone(secondsFromGMT: seconds) else { return nil }
+        let formatter = DateFormatter()
+        formatter.timeZone = tz
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        let sign = seconds >= 0 ? "+" : "-"
+        let absMinutes = abs(seconds) / 60
+        let hh = absMinutes / 60
+        let mm = absMinutes % 60
+        let offsetLabel = mm == 0 ? "UTC\(sign)\(hh)" : String(format: "UTC%@%d:%02d", sign, hh, mm)
+        return "\(formatter.string(from: now)) (\(offsetLabel))"
+    }
+
+    var currentLocalTimeText: String? {
+        Self.formattedLocalTime(utcOffsetHours: utcOffsetHours)
+    }
 }
 
 struct GitHubUserProfile: Identifiable, Codable, Hashable, Sendable {
@@ -54,8 +129,8 @@ struct GitHubUserProfile: Identifiable, Codable, Hashable, Sendable {
     let location: String?
     let websiteURL: String?
     let email: String?
-    let followersCount: Int
-    let followingCount: Int
+    var followersCount: Int
+    var followingCount: Int
     let repositoriesCount: Int
     let starredCount: Int
     let organizationsCount: Int
@@ -65,8 +140,15 @@ struct GitHubUserProfile: Identifiable, Codable, Hashable, Sendable {
     var achievements: [GitHubAchievement]
     var pinnedRepositories: [GitHubRepository]
     var contributionWeeks: [ContributionWeek]
+    var totalContributionsCount: Int = 0
     var socialAccounts: [GitHubSocialAccount]
     var profileReadmeMarkdown: String?
+    var profileReadmeHTML: String? = nil
+    var utcOffsetHours: Double? = nil
     var viewerIsFollowing: Bool
     var isViewer: Bool
+
+    var currentLocalTimeText: String? {
+        GitHubUserSummary.formattedLocalTime(utcOffsetHours: utcOffsetHours)
+    }
 }

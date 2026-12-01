@@ -1,6 +1,21 @@
 import Foundation
 import SwiftUI
 
+nonisolated struct AchievementUnlockEvent: Identifiable, Codable, Hashable, Sendable {
+    var id: String { "\(referenceLabel)-\(subtitle)" }
+    let referenceLabel: String // e.g. "ploglabs/molly-terminal#46"
+    let referenceHref: String? // e.g. "/ploglabs/molly-terminal/pull/46"
+    let subtitle: String       // e.g. "2nd pull request merged"
+}
+
+nonisolated struct AchievementDetailSnapshot: Codable, Hashable, Sendable {
+    let descriptionText: String?
+    let unlockedDateLabel: String? // e.g. "Unlocked May 26"
+    var tierCount: Int? = nil
+    let tierImageURLs: [URL]
+    let events: [AchievementUnlockEvent]
+}
+
 struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
     var id: String { "\(slug)-\(tierCount)" }
     let slug: String
@@ -54,6 +69,32 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
+    /// Deep atmospheric modal canvas matching the official GitHub iOS Achievement Pager (`photo_2_2026-12-01_01-37-59.jpg`: `#012652` -> `#03326C`).
+    var modalBackdropGradient: [Color] {
+        switch slug.lowercased() {
+        case "pull-shark":
+            [Color(red: 0.008, green: 0.153, blue: 0.329), Color(red: 0.016, green: 0.200, blue: 0.431)]
+        case "yolo":
+            [Color(red: 0.196, green: 0.102, blue: 0.345), Color(red: 0.125, green: 0.204, blue: 0.420)]
+        case "pair-extraordinaire":
+            [Color(red: 0.039, green: 0.224, blue: 0.173), Color(red: 0.063, green: 0.286, blue: 0.212)]
+        case "starstruck":
+            [Color(red: 0.227, green: 0.145, blue: 0.039), Color(red: 0.165, green: 0.106, blue: 0.235)]
+        case "quickdraw":
+            [Color(red: 0.239, green: 0.141, blue: 0.059), Color(red: 0.157, green: 0.094, blue: 0.059)]
+        case "galaxy-brain":
+            [Color(red: 0.157, green: 0.075, blue: 0.322), Color(red: 0.255, green: 0.094, blue: 0.353)]
+        case "public-sponsor":
+            [Color(red: 0.275, green: 0.067, blue: 0.224), Color(red: 0.176, green: 0.067, blue: 0.286)]
+        case "arctic-code-vault-contributor":
+            [Color(red: 0.035, green: 0.176, blue: 0.310), Color(red: 0.055, green: 0.243, blue: 0.396)]
+        case "mars-2020-contributor":
+            [Color(red: 0.267, green: 0.090, blue: 0.075), Color(red: 0.165, green: 0.067, blue: 0.090)]
+        default:
+            [Color(red: 0.035, green: 0.153, blue: 0.322), Color(red: 0.067, green: 0.196, blue: 0.380)]
+        }
+    }
+
     var fallbackSymbol: String {
         switch slug.lowercased() {
         case "pull-shark": "arrow.triangle.merge"
@@ -70,51 +111,57 @@ struct GitHubAchievement: Identifiable, Hashable, Codable, Sendable {
     }
 
     nonisolated static let officialCatalogDefinitions: [(slug: String, name: String, criteria: String)] = [
-        ("pull-shark", "Pull Shark", "Opened pull requests that have been merged."),
-        ("yolo", "YOLO", "Merged a pull request without code review."),
-        ("pair-extraordinaire", "Pair Extraordinaire", "Coauthored commits on merged pull requests."),
-        ("quickdraw", "Quickdraw", "Closed an issue or pull request within 5 minutes of opening."),
-        ("starstruck", "Starstruck", "Created a repository that earned 16, 128, 512, or 4,096 stars."),
-        ("galaxy-brain", "Galaxy Brain", "Provided accepted answers in GitHub Discussions."),
-        ("public-sponsor", "Public Sponsor", "Sponsored open source work via GitHub Sponsors."),
-        ("arctic-code-vault-contributor", "Arctic Code Vault Contributor", "Contributed code to repositories in the 2020 GitHub Archive Program."),
-        ("mars-2020-contributor", "Mars 2020 Helicopter Contributor", "Contributed to open source repositories used in the Ingenuity Mars Helicopter."),
-        ("heart-on-your-sleeve", "Heart On Your Sleeve", "Reacted to work on GitHub with ❤️."),
-        ("open-sourcerer", "Open Sourcerer", "Had pull requests merged in multiple public repositories."),
+        ("pull-shark", "Pull Shark", "opened pull requests that have been merged."),
+        ("yolo", "YOLO", "merged a pull request without code review."),
+        ("pair-extraordinaire", "Pair Extraordinaire", "coauthored commits on merged pull requests."),
+        ("quickdraw", "Quickdraw", "closed an issue or pull request within 5 minutes of opening."),
+        ("starstruck", "Starstruck", "created a repository that has many stars."),
+        ("galaxy-brain", "Galaxy Brain", "provided accepted answers in GitHub Discussions."),
+        ("public-sponsor", "Public Sponsor", "sponsored open source work via GitHub Sponsors."),
+        ("arctic-code-vault-contributor", "Arctic Code Vault Contributor", "contributed code to repositories in the 2020 GitHub Archive Program."),
+        ("mars-2020-contributor", "Mars 2020 Helicopter Contributor", "contributed to open source repositories used in the Ingenuity Mars Helicopter."),
+        ("heart-on-your-sleeve", "Heart On Your Sleeve", "reacted to work on GitHub with ❤️."),
+        ("open-sourcerer", "Open Sourcerer", "had pull requests merged in multiple public repositories."),
     ]
 }
 
 struct AchievementPileView: View {
     let achievements: [GitHubAchievement]
+    var onSelectAchievement: ((Int) -> Void)? = nil
     let onTap: () -> Void
 
     var body: some View {
-        Button {
-            HapticFeedback.tap()
-            onTap()
-        } label: {
-            HStack(spacing: 10) {
-                OcticonView(name: "trophy", size: 16)
-                    .foregroundStyle(PrimerPalette.fgMuted)
+        HStack(spacing: 10) {
+            OcticonView(name: "trophy", size: 16)
+                .foregroundStyle(PrimerPalette.fgMuted)
 
-                HStack(spacing: -8) {
-                    ForEach(Array(achievements.prefix(6).enumerated()), id: \.element.id) { idx, item in
+            HStack(spacing: -8) {
+                ForEach(Array(achievements.prefix(6).enumerated()), id: \.element.id) { idx, item in
+                    Button {
+                        HapticFeedback.tap()
+                        if let onSelectAchievement {
+                            onSelectAchievement(idx)
+                        } else {
+                            onTap()
+                        }
+                    } label: {
                         AchievementCircleAvatar(achievement: item, size: 32)
-                            .zIndex(Double(10 - idx))
                     }
+                    .buttonStyle(TactilePressStyle())
+                    .zIndex(Double(10 - idx))
                 }
             }
-            .contentShape(.rect)
         }
-        .buttonStyle(TactilePressStyle())
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("Achievements: \(achievements.map(\.name).joined(separator: ", "))")
-        .accessibilityHint("Opens the Achievement Vault")
+        .accessibilityAddTraits(.isButton)
     }
 }
 
 struct AchievementCircleAvatar: View {
     let achievement: GitHubAchievement
     var size: CGFloat = 32
+    var showTierPill: Bool = true
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -138,11 +185,11 @@ struct AchievementCircleAvatar: View {
             .clipShape(.circle)
             .overlay(
                 Circle()
-                    .strokeBorder(.white, lineWidth: size > 48 ? 3 : 2)
+                    .strokeBorder(.white, lineWidth: size >= 160 ? 9 : (size > 48 ? 3.5 : 2))
             )
-            .shadow(color: .black.opacity(0.35), radius: 3, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.35), radius: size >= 160 ? 12 : 3, x: 0, y: size >= 160 ? 6 : 1)
 
-            if let tierText = achievement.tierDisplayBadge, size >= 36 {
+            if showTierPill, let tierText = achievement.tierDisplayBadge, size >= 36 && size < 150 {
                 Text(tierText)
                     .font(.system(size: max(9, size * 0.22), weight: .heavy, design: .rounded))
                     .foregroundStyle(.black)
@@ -163,7 +210,7 @@ struct AchievementCircleAvatar: View {
                 endPoint: .bottomTrailing
             )
             Image(systemName: achievement.fallbackSymbol)
-                .font(.system(size: size * 0.46, weight: .bold))
+                .font(.system(size: size * 0.42, weight: .bold))
                 .foregroundStyle(.white)
         }
     }

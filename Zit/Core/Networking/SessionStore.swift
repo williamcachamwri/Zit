@@ -9,6 +9,13 @@ final class SessionStore {
     private let enterpriseURLPrefixKey = "com.zit.github.enterpriseURL."
     private let appLockEnabledDefaultsKey = "com.zit.github.appLockEnabled"
     private let favoriteReposDefaultsKey = "com.zit.github.favoriteRepos"
+    private let shortcutsDefaultsKey = "com.zit.github.homeShortcuts"
+    private let recentsDefaultsKey = "com.zit.github.recentActivityItems"
+    private let savedNotificationsKey = "com.zit.github.savedNotifications"
+    private let doneNotificationsKey = "com.zit.github.doneNotifications"
+    private let copilotThreadsKey = "com.zit.github.copilotThreads"
+    private let copilotPromoDismissedKey = "com.zit.github.copilotPromoDismissed"
+    private let statusCachePrefixKey = "com.zit.github.userStatus."
 
     private(set) var isAuthenticated: Bool = false
     private(set) var activeLogin: String = ""
@@ -23,6 +30,36 @@ final class SessionStore {
     var favoriteRepoFullNames: [String] {
         didSet { UserDefaults.standard.set(favoriteRepoFullNames, forKey: favoriteReposDefaultsKey) }
     }
+    var homeShortcuts: [HomeShortcutItem] {
+        didSet {
+            if let data = try? JSONEncoder().encode(homeShortcuts) {
+                UserDefaults.standard.set(data, forKey: shortcutsDefaultsKey)
+            }
+        }
+    }
+    var recentActivityItems: [RecentActivityItem] {
+        didSet {
+            if let data = try? JSONEncoder().encode(Array(recentActivityItems.prefix(25))) {
+                UserDefaults.standard.set(data, forKey: recentsDefaultsKey)
+            }
+        }
+    }
+    var savedNotificationIDs: Set<String> {
+        didSet { UserDefaults.standard.set(Array(savedNotificationIDs), forKey: savedNotificationsKey) }
+    }
+    var doneNotificationIDs: Set<String> {
+        didSet { UserDefaults.standard.set(Array(doneNotificationIDs), forKey: doneNotificationsKey) }
+    }
+    var copilotThreads: [CopilotConversationThread] {
+        didSet {
+            if let data = try? JSONEncoder().encode(Array(copilotThreads.prefix(30))) {
+                UserDefaults.standard.set(data, forKey: copilotThreadsKey)
+            }
+        }
+    }
+    var dismissedCopilotDesktopPromo: Bool {
+        didSet { UserDefaults.standard.set(dismissedCopilotDesktopPromo, forKey: copilotPromoDismissedKey) }
+    }
     var lastErrorBanner: String?
 
     let smartCardService = SmartCardTokenService()
@@ -31,15 +68,37 @@ final class SessionStore {
         self.appLockEnabled = UserDefaults.standard.bool(forKey: appLockEnabledDefaultsKey)
         self.favoriteRepoFullNames = UserDefaults.standard.stringArray(forKey: favoriteReposDefaultsKey) ?? []
         self.signedInAccounts = UserDefaults.standard.stringArray(forKey: knownAccountsDefaultsKey) ?? []
+        self.savedNotificationIDs = Set(UserDefaults.standard.stringArray(forKey: savedNotificationsKey) ?? [])
+        self.doneNotificationIDs = Set(UserDefaults.standard.stringArray(forKey: doneNotificationsKey) ?? [])
+        self.dismissedCopilotDesktopPromo = UserDefaults.standard.bool(forKey: copilotPromoDismissedKey)
 
-        // Purge any legacy unauthenticated handle key from earlier builds
+        if let scData = UserDefaults.standard.data(forKey: shortcutsDefaultsKey),
+           let decodedSC = try? JSONDecoder().decode([HomeShortcutItem].self, from: scData) {
+            self.homeShortcuts = decodedSC
+        } else {
+            self.homeShortcuts = []
+        }
+
+        if let recData = UserDefaults.standard.data(forKey: recentsDefaultsKey),
+           let decodedRec = try? JSONDecoder().decode([RecentActivityItem].self, from: recData) {
+            self.recentActivityItems = decodedRec
+        } else {
+            self.recentActivityItems = []
+        }
+
+        if let copData = UserDefaults.standard.data(forKey: copilotThreadsKey),
+           let decodedCop = try? JSONDecoder().decode([CopilotConversationThread].self, from: copData) {
+            self.copilotThreads = decodedCop
+        } else {
+            self.copilotThreads = []
+        }
+
         UserDefaults.standard.removeObject(forKey: "com.zit.github.publicInspectorHandle")
     }
 
     func bootstrap() async {
         await FirstLaunchKeychainCleaner.shared.purgeOrphanedItemsIfReinstalled()
 
-        // 1. Optional runtime environment token (for CI / automated developer debug sessions)
         if let envToken = ProcessInfo.processInfo.environment["ZIT_GITHUB_TOKEN"],
            !envToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
@@ -52,7 +111,6 @@ final class SessionStore {
             }
         }
 
-        // 2. Restore Keychain-persisted authenticated GitHub session
         let candidateAccount = UserDefaults.standard.string(forKey: activeLoginDefaultsKey) ?? signedInAccounts.first
         if let savedAccount = candidateAccount,
            !savedAccount.isEmpty,
@@ -65,13 +123,12 @@ final class SessionStore {
             if appLockEnabled {
                 isLockedByBiometrics = true
             }
-            await refreshViewerProfile()
+            await refreshViewerProfile(bypassCache: false)
             await refreshUnreadBadge()
             isBootstrapping = false
             return
         }
 
-        // 3. Unauthenticated state — present native GitHub Sign-In screen (`NativeGitHubLoginView`)
         await GitHubAPIClient.shared.configure(token: nil)
         self.activeLogin = ""
         self.currentUserProfile = nil
@@ -110,7 +167,7 @@ final class SessionStore {
             self.activeLogin = login
             self.isAuthenticated = true
             HapticFeedback.success()
-            await refreshViewerProfile()
+            await refreshViewerProfile(bypassCache: true)
             await refreshUnreadBadge()
         } catch {
             if !isAuthenticated {
@@ -141,7 +198,7 @@ final class SessionStore {
         self.isAuthenticated = true
         self.currentUserProfile = nil
         HapticFeedback.selection()
-        await refreshViewerProfile()
+        await refreshViewerProfile(bypassCache: true)
         await refreshUnreadBadge()
     }
 
@@ -162,7 +219,7 @@ final class SessionStore {
             UserDefaults.standard.set(nextAccount, forKey: activeLoginDefaultsKey)
             self.activeLogin = nextAccount
             self.isAuthenticated = true
-            await refreshViewerProfile()
+            await refreshViewerProfile(bypassCache: true)
             await refreshUnreadBadge()
             return
         }
@@ -193,18 +250,52 @@ final class SessionStore {
         self.isAuthenticated = false
     }
 
-    func refreshViewerProfile() async {
+    func refreshViewerProfile(bypassCache: Bool = true) async {
         guard isAuthenticated, !activeLogin.isEmpty else {
             self.currentUserProfile = nil
             return
         }
         do {
-            let profile = try await GitHubAPIClient.shared.fetchUserProfile(login: activeLogin)
+            var profile = try await GitHubAPIClient.shared.fetchUserProfile(login: activeLogin, bypassCache: bypassCache)
+            if let st = profile.status, st.hasContent {
+                persistStatusLocally(st, for: activeLogin)
+            } else if profile.status == nil, let cachedStatus = readPersistedStatus(for: activeLogin), cachedStatus.hasContent {
+                profile.status = cachedStatus
+            }
             self.currentUserProfile = profile
             self.lastErrorBanner = nil
         } catch {
             self.lastErrorBanner = error.localizedDescription
         }
+    }
+
+    /// Synchronously updates both `currentUserProfile.status` AND durable per-account storage so
+    /// leaving `UserProfileView` and re-entering NEVER loses the newly saved status!
+    func syncViewerStatus(_ status: GitHubUserStatus?) {
+        let normalized = (status?.hasContent == true) ? status : nil
+        currentUserProfile?.status = normalized
+        if !activeLogin.isEmpty {
+            persistStatusLocally(normalized, for: activeLogin)
+        }
+    }
+
+    func persistedStatus(for login: String) -> GitHubUserStatus? {
+        readPersistedStatus(for: login)
+    }
+
+    private func persistStatusLocally(_ status: GitHubUserStatus?, for login: String) {
+        let key = statusCachePrefixKey + login.lowercased()
+        if let status, status.hasContent, let data = try? JSONEncoder().encode(status) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    private func readPersistedStatus(for login: String) -> GitHubUserStatus? {
+        let key = statusCachePrefixKey + login.lowercased()
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(GitHubUserStatus.self, from: data)
     }
 
     func refreshUnreadBadge() async {
@@ -213,8 +304,56 @@ final class SessionStore {
             return
         }
         if let threads = try? await GitHubAPIClient.shared.fetchNotifications(all: false) {
-            unreadNotificationsCount = threads.filter(\.isUnread).count
+            unreadNotificationsCount = threads.filter { $0.isUnread && !doneNotificationIDs.contains($0.id) }.count
         }
+    }
+
+    func recordRecentItem(_ item: RecentActivityItem) {
+        recentActivityItems.removeAll { $0.id == item.id }
+        recentActivityItems.insert(item, at: 0)
+        if recentActivityItems.count > 25 {
+            recentActivityItems = Array(recentActivityItems.prefix(25))
+        }
+    }
+
+    func toggleHomeShortcut(_ item: HomeShortcutItem) {
+        HapticFeedback.selection()
+        if let idx = homeShortcuts.firstIndex(where: { $0.id == item.id }) {
+            homeShortcuts.remove(at: idx)
+        } else {
+            homeShortcuts.append(item)
+        }
+    }
+
+    func toggleSavedNotification(_ id: String) {
+        HapticFeedback.selection()
+        if savedNotificationIDs.contains(id) {
+            savedNotificationIDs.remove(id)
+        } else {
+            savedNotificationIDs.insert(id)
+        }
+    }
+
+    func markNotificationDone(_ id: String, done: Bool) {
+        HapticFeedback.selection()
+        if done {
+            doneNotificationIDs.insert(id)
+        } else {
+            doneNotificationIDs.remove(id)
+        }
+    }
+
+    func upsertCopilotThread(_ thread: CopilotConversationThread) {
+        if let idx = copilotThreads.firstIndex(where: { $0.id == thread.id }) {
+            copilotThreads[idx] = thread
+        } else {
+            copilotThreads.insert(thread, at: 0)
+        }
+        copilotThreads.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    func deleteCopilotThread(_ id: UUID) {
+        copilotThreads.removeAll { $0.id == id }
     }
 
     func unlockAppWithBiometrics() async {
