@@ -273,12 +273,20 @@ struct ZitUIVerificationTests {
             snapshotName: "17_repo_actions"
         )
 
-        // 17. Pull Request Detail with Failing Checks + Linked Issues (`duongductrong/Snapzy #829`)
+        // 17. Pull Request Detail with Failing Checks + Linked Issues + Visible 4-Tab Bar (`duongductrong/Snapzy #829`)
         _ = try await renderAndSnapshot(
             PushedRouteHarnessView(route: .pullRequestDetail(owner: "duongductrong", repo: "Snapzy", number: 829)),
             in: window,
             settleNanoseconds: 1_300_000_000,
             snapshotName: "18_pr_detail_snapzy_829"
+        )
+
+        // 18. Issue Detail >= #1000 verifying non-grouped `#1977` & Cross-Reference Cards (`google-antigravity/antigravity-cli #1977`)
+        _ = try await renderAndSnapshot(
+            PushedRouteHarnessView(route: .issueDetail(owner: "google-antigravity", repo: "antigravity-cli", number: 1977)),
+            in: window,
+            settleNanoseconds: 1_200_000_000,
+            snapshotName: "19_issue_detail_1977"
         )
     }
 }

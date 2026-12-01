@@ -468,4 +468,300 @@ struct ZitCoreTests {
         #expect(RelativeTimeFormatter.spelledOutAgoString(from: now.addingTimeInterval(-15 * 3600), now: now) == "15 hours ago")
         #expect(RelativeTimeFormatter.durationString(seconds: 84) == "1m 24s")
     }
+
+    @Test("WorkflowLogProcessor preserves middle errors and >3500 tail failures while stripping ANSI & ISO8601 prefixes")
+    func workflowLogProcessorPreservesTailErrorsAndMiddleErrors() {
+        var lines: [String] = []
+        lines.reserveCapacity(5000)
+        for i in 1...5000 {
+            if i == 2200 {
+                lines.append("2026-12-01T04:12:09.1234567Z \u{001B}[31m##[error]SwiftCompile failed with nonzero exit code\u{001B}[0m")
+            } else if i == 4998 {
+                lines.append("2026-12-01T04:15:59.9876543Z ##[error]Process completed with exit code 65.")
+            } else {
+                lines.append("2026-12-01T04:10:00.0000000Z Compiling source file \(i).swift")
+            }
+        }
+        let raw = lines.joined(separator: "\n")
+        let processed = WorkflowLogProcessor.process(raw, limit: 3500, showAll: false)
+
+        #expect(processed.totalLineCount == 5000)
+        #expect(processed.isTruncated)
+        #expect(processed.firstErrorLineID == 2200)
+
+        let middleErr = processed.lines.first { $0.lineNumber == 2200 }
+        #expect(middleErr != nil)
+        #expect(middleErr?.isError == true)
+        #expect(middleErr?.timestamp == "04:12:09")
+        #expect(middleErr?.content == "Error: SwiftCompile failed with nonzero exit code")
+
+        let tailErr = processed.lines.first { $0.lineNumber == 4998 }
+        #expect(tailErr != nil)
+        #expect(tailErr?.isError == true)
+        #expect(tailErr?.content == "Error: Process completed with exit code 65.")
+
+        let full = WorkflowLogProcessor.process(raw, limit: 3500, showAll: true)
+        #expect(!full.isTruncated)
+        #expect(full.lines.count == 5000)
+    }
+
+    @Test("Explore Activity headline, OpenGraph banner URL, and GraphQL subjectNodeID never leak composite owner/repo#num IDs")
+    func exploreActivityCardHeadlineAndNodeIDIntegrity() {
+        let customOG = URL(string: "https://repository-images.githubusercontent.com/12345/snapzy-og.png")!
+        let repo = GitHubRepository(
+            nodeID: "R_kgDO123",
+            databaseID: 123,
+            ownerLogin: "duongductrong",
+            ownerAvatarURL: nil,
+            name: "Snapzy",
+            description: "Capture tool",
+            stargazerCount: 150,
+            forkCount: 12,
+            watchersCount: 4,
+            openIssuesCount: 2,
+            openPullRequestsCount: 1,
+            primaryLanguage: "Swift",
+            primaryLanguageHex: "#F05138",
+            defaultBranch: "main",
+            isPrivate: false,
+            isFork: false,
+            isArchived: false,
+            parentFullName: nil,
+            homepageURL: nil,
+            licenseName: "MIT",
+            openGraphImageURL: customOG,
+            contributorsCount: 3,
+            updatedAt: .now,
+            viewerHasStarred: true
+        )
+        let prSummary = GitHubPullRequestSummary(
+            nodeID: "PR_kwDOABC999",
+            repoOwner: "TableProApp",
+            repoName: "TablePro",
+            repoOwnerAvatarURL: nil,
+            repoIsOrganization: true,
+            number: 412,
+            title: "feat: native query tabs",
+            state: "MERGED",
+            isDraft: false,
+            authorLogin: "datlechin",
+            authorAvatarURL: nil,
+            authorAssociation: "MEMBER",
+            bodyMarkdown: "- item 1\n- item 2",
+            bodyHTML: "<ul><li>item 1</li><li>item 2</li></ul>",
+            baseRefName: "main",
+            headRefName: "feat/tabs",
+            headOwnerLogin: "datlechin",
+            labels: [],
+            commentCount: 2,
+            changedFiles: 4,
+            additions: 80,
+            deletions: 12,
+            commitsCount: 2,
+            checksState: .passing,
+            reviewDecision: "APPROVED",
+            mergeableState: "CLEAN",
+            viewerCanMerge: false,
+            createdAt: .now,
+            updatedAt: .now,
+            reactions: []
+        )
+
+        let prEvent = GitHubActivityEvent(
+            id: "feed-pr-1",
+            kind: .mergedPR,
+            actorLogin: "datlechin",
+            actorAvatarURL: nil,
+            repoOwner: "TableProApp",
+            repoName: "TablePro",
+            actionHeadline: "contributed to",
+            detailTitle: prSummary.title,
+            detailBody: prSummary.bodyMarkdown,
+            detailBodyHTML: prSummary.bodyHTML,
+            releaseTag: nil,
+            targetNumber: 412,
+            createdAt: .now,
+            pullRequest: prSummary
+        )
+        #expect(prEvent.subjectNodeID == "PR_kwDOABC999")
+        let headline = String(
+            ExploreActivityCard.actorHeadlineAttributed(
+                actor: prEvent.actorLogin,
+                headline: prEvent.actionHeadline,
+                targetRepoDisplay: "\(prEvent.repoOwner) / \(prEvent.repoName)"
+            ).characters
+        )
+        #expect(headline == "datlechin contributed to TableProApp / TablePro")
+
+        let prWithoutNodeID = GitHubPullRequestSummary(
+            nodeID: nil,
+            repoOwner: "duongductrong",
+            repoName: "Snapzy",
+            repoOwnerAvatarURL: nil,
+            number: 829,
+            title: "test",
+            state: "OPEN",
+            isDraft: false,
+            authorLogin: "williamcachamwri",
+            authorAvatarURL: nil,
+            authorAssociation: "CONTRIBUTOR",
+            bodyMarkdown: "",
+            baseRefName: "main",
+            headRefName: "fix",
+            headOwnerLogin: nil,
+            labels: [],
+            commentCount: 0,
+            changedFiles: 1,
+            additions: 1,
+            deletions: 1,
+            commitsCount: 1,
+            checksState: .failing,
+            reviewDecision: nil,
+            mergeableState: nil,
+            viewerCanMerge: false,
+            createdAt: nil,
+            updatedAt: nil,
+            reactions: []
+        )
+        let evWithoutNode = GitHubActivityEvent(
+            id: "feed-pr-2",
+            kind: .openedPR,
+            actorLogin: "williamcachamwri",
+            actorAvatarURL: nil,
+            repoOwner: "duongductrong",
+            repoName: "Snapzy",
+            actionHeadline: "opened a pull request in",
+            detailTitle: "test",
+            detailBody: nil,
+            releaseTag: nil,
+            targetNumber: 829,
+            createdAt: nil,
+            pullRequest: prWithoutNodeID
+        )
+        #expect(evWithoutNode.subjectNodeID == nil)
+
+        let relEvent = GitHubActivityEvent(
+            id: "feed-rel-1",
+            kind: .publishedRelease,
+            actorLogin: "duongductrong/Snapzy",
+            actorAvatarURL: nil,
+            repoOwner: "duongductrong",
+            repoName: "Snapzy",
+            actionHeadline: "published a release",
+            detailTitle: "v2.3.0-beta.15",
+            detailBody: "Notes",
+            releaseTag: "v2.3.0-beta.15",
+            targetNumber: nil,
+            createdAt: .now,
+            repository: repo
+        )
+        #expect(relEvent.openGraphImageURL == customOG)
+    }
+
+    @MainActor
+    @Test("MergeBox status mapping, Markdown issue/PR unfurl script, and parent-fork GraphQL detection match github.ipa")
+    func mergeBoxStatusAndMarkdownUnfurlAndParentForkDetection() {
+        func makePR(
+            state: String = "OPEN",
+            isDraft: Bool = false,
+            mergeState: String? = "CLEAN",
+            reviewDecision: String? = nil,
+            viewerCanMerge: Bool = false
+        ) -> GitHubPullRequestSummary {
+            GitHubPullRequestSummary(
+                nodeID: "PR_kwDO1",
+                repoOwner: "duongductrong",
+                repoName: "Snapzy",
+                repoOwnerAvatarURL: nil,
+                number: 829,
+                title: "feat: localization",
+                state: state,
+                isDraft: isDraft,
+                authorLogin: "williamcachamwri",
+                authorAvatarURL: nil,
+                authorAssociation: "CONTRIBUTOR",
+                bodyMarkdown: "Closes #821",
+                baseRefName: "main",
+                headRefName: "feat/l10n",
+                headOwnerLogin: "williamcachamwri",
+                labels: [],
+                commentCount: 0,
+                changedFiles: 2,
+                additions: 10,
+                deletions: 2,
+                commitsCount: 1,
+                checksState: nil,
+                reviewDecision: reviewDecision,
+                mergeableState: mergeState,
+                viewerCanMerge: viewerCanMerge,
+                createdAt: nil,
+                updatedAt: nil,
+                reactions: []
+            )
+        }
+
+        let draftSpec = PullRequestDetailView.resolveMergeBoxStatus(pr: makePR(isDraft: true), rollup: .passing, isAuthenticated: true)
+        #expect(draftSpec.title == "Unable to merge")
+        #expect(draftSpec.subtitle == "Draft pull requests can not be merged.")
+
+        let conflictSpec = PullRequestDetailView.resolveMergeBoxStatus(pr: makePR(mergeState: "DIRTY"), rollup: .passing, isAuthenticated: true)
+        #expect(conflictSpec.title == "Unable to merge")
+        #expect(conflictSpec.subtitle == "Conflicts must be resolved before merging.")
+
+        let changesReqSpec = PullRequestDetailView.resolveMergeBoxStatus(pr: makePR(reviewDecision: "CHANGES_REQUESTED"), rollup: .passing, isAuthenticated: true)
+        #expect(changesReqSpec.title == "Merging is blocked")
+
+        let failSpec = PullRequestDetailView.resolveMergeBoxStatus(pr: makePR(), rollup: .failing, isAuthenticated: true)
+        #expect(failSpec.title == "Checks failing")
+        #expect(failSpec.subtitle == "Some checks did not pass.")
+
+        let readOnlyCleanSpec = PullRequestDetailView.resolveMergeBoxStatus(pr: makePR(viewerCanMerge: false), rollup: .passing, isAuthenticated: true)
+        #expect(readOnlyCleanSpec.title == "Ready to merge")
+        #expect(readOnlyCleanSpec.subtitle == "Only those with write access to this repository can merge pull requests")
+
+        // Verify `NativeGitHubReadmeWebView.buildDocument` embeds `knownRefs` metadata for inline `#821` unfurling
+        let doc = NativeGitHubReadmeWebView.buildDocument(
+            bodyHTML: #"<p>Fixes <a class="issue-link" href="https://github.com/duongductrong/Snapzy/issues/821">#821</a></p>"#,
+            owner: "duongductrong",
+            repo: "Snapzy",
+            branch: "main",
+            directoryPath: "",
+            horizontalPadding: 0,
+            knownReferences: [
+                CrossReferenceTarget(
+                    repoOwner: "duongductrong",
+                    repoName: "Snapzy",
+                    number: 821,
+                    title: "Missing Quick Access localization",
+                    isPullRequest: false,
+                    state: "OPEN",
+                    stateReason: nil,
+                    isDraft: false
+                )
+            ],
+            isDark: true
+        )
+        #expect(doc.contains("Missing Quick Access localization"))
+        #expect(doc.contains("duongductrong/snapzy#821"))
+        #expect(doc.contains("octicon-issue-opened"))
+
+        // Verify `parseGraphQLRepo` detects viewer's existing fork via `parent.forks` when viewing a sibling fork
+        let gqlNode: [String: Any] = [
+            "id": "R_fork",
+            "name": "Snapzy",
+            "owner": ["__typename": "User", "login": "someone-else"],
+            "isFork": true,
+            "forks": ["nodes": [[String: Any]]()],
+            "parent": [
+                "nameWithOwner": "duongductrong/Snapzy",
+                "forks": ["nodes": [["nameWithOwner": "williamcachamwri/Snapzy-custom"]]],
+            ],
+        ]
+        let parsedSibling = GitHubAPIClient.parseGraphQLRepo(gqlNode)
+        #expect(parsedSibling?.viewerExistingForkFullName == "williamcachamwri/Snapzy-custom")
+        #expect(
+            parsedSibling?.forkAvailability(viewerLogin: "williamcachamwri", viewerOrganizationsCount: 0)
+                == .existingFork(fullName: "williamcachamwri/Snapzy-custom", canForkToOrganization: false)
+        )
+    }
 }
